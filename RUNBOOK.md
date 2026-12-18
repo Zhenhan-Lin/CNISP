@@ -387,7 +387,7 @@ Look at: nothing is printed. These four are needed in every new shell (section 0
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/single_stage_inventory.py
 ```
-Look at: the last block, `INVENTORY: PASS`. Then, for the manuscript, under A3: the number of stage-2 samples, the samples per step (3, 6, 9, 12) in training and validation, the number of source scans and how many have samples on both sides of fold 0. Under A1: which checkpoints exist, the epoch stored in each beside the epoch in its name, and whether `checkpoint_best.pth` and `checkpoint_final.pth` hold the same weights. Under A6: 115 pairs from 25 cases.
+Look at: the last block, `INVENTORY: PASS`. Then, for the manuscript, under A3: the number of stage-2 samples, the samples per step (3, 6, 9, 12) in training and validation, the number of source scans and how many have samples on both sides of fold 0. Under A1: the line `torch.compile was off for B`, which checkpoints exist, the epoch stored in each beside the epoch in its name, and whether `checkpoint_best.pth` and `checkpoint_final.pth` hold the same weights. Under A6: 115 pairs from 25 cases.
 
 `INVENTORY: STOP` lists its reasons under that line (a runtime module that changed
 after B's training started is shown with its diff). `NOTE` lines do not stop. The

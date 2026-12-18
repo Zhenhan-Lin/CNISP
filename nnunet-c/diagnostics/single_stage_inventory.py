@@ -63,6 +63,12 @@ CASCADE_ARM = _ARMS["ARM_CASCADE"]
 ENDPOINT_MM = ss.ENDPOINT_SPACING_MM   # primary endpoint: slice spacing above 3 mm (part H2)
 
 
+# How nnunetv2 2.6.3 leaves a trace of torch.compile (nnUNetTrainer.initialize and
+# _save_debug_information): this log line, and this class name under "network".
+COMPILE_LOG_LINE = "Using torch.compile"
+COMPILED_NETWORK_CLASS = "OptimizedModule"
+
+
 # ── report ───────────────────────────────────────────────────────────
 class Report:
     def __init__(self, quiet: bool = False) -> None:
@@ -499,6 +505,7 @@ def a1_b_run(rep: Report, fold_dir: Path, model_dir: Path, fold: int, load_ckpt:
         "seg_prev_folder": dbg.get("folder_with_segs_from_previous_stage"),
         "train_loader": dbg.get("dataloader_train.generator"),
         "num_processes": dbg.get("dataloader_train.num_processes"),
+        "network_class": dbg.get("network"),
         "hostname": dbg.get("hostname"), "gpu_name": dbg.get("gpu_name"),
         "torch_version": dbg.get("torch_version"), "device": dbg.get("device"),
     }
@@ -512,7 +519,7 @@ def a1_b_run(rep: Report, fold_dir: Path, model_dir: Path, fold: int, load_ckpt:
                   "strata", "stratified", "prior_aug", "jitter_max", "drop_all", "drop_each",
                   "num_input_channels", "is_cascaded", "save_every", "debug_fold",
                   "configuration_name", "seg_prev_folder", "train_loader", "num_processes",
-                  "hostname", "gpu_name", "torch_version"):
+                  "network_class", "hostname", "gpu_name", "torch_version"):
             rep.say(f"      {k:32s} {rec[k]!r}")
         for k in ("num_epochs", "initial_lr", "batch_size", "oversample_foreground_percent",
                   "strata", "stratified"):
@@ -561,7 +568,22 @@ def a1_b_run(rep: Report, fold_dir: Path, model_dir: Path, fold: int, load_ckpt:
                            f"(resumed). debug.json is rewritten at every start.")
         # one run, possibly in several logs: a later log replaces the earlier
         # one's lines from its first epoch on (ss.merge_logs)
-        parsed = ss.merge_logs([ss.parse_training_log(p.read_text(errors="replace")) for p in logs])
+        texts = [p.read_text(errors="replace") for p in logs]
+        parsed = ss.merge_logs([ss.parse_training_log(x) for x in texts])
+        # torch.compile: nnunetv2 logs COMPILE_LOG_LINE in initialize() only when it
+        # compiles, and debug.json then names the network class COMPILED_NETWORK_CLASS
+        compiled_logs = [p.name for p, x in zip(logs, texts) if COMPILE_LOG_LINE in x]
+        compiled_dbg = rec["network_class"] == COMPILED_NETWORK_CLASS
+        out["torch_compile"] = bool(compiled_logs or compiled_dbg)
+        if out["torch_compile"]:
+            rep.stop("A1", f"B was trained with torch.compile ON (log line {COMPILE_LOG_LINE!r} in "
+                           f"{compiled_logs or 'no log'}; debug.json network = "
+                           f"{rec['network_class']!r}). The task text says off, and D1's launchers "
+                           f"export nnUNet_compile=f")
+        else:
+            rep.ok(f"torch.compile was off for B: no {COMPILE_LOG_LINE!r} line in the log(s); "
+                   f"debug.json network = {rec['network_class']!r}"
+                   + ("" if rec["network_class"] else " (not recorded: the log line alone says so)"))
         ema = ss.ema_summary(parsed)
         nt = ss.log_name_time(logs[0].name)
         start = ss.naive_local_to_epoch(nt) if nt else None
@@ -1475,6 +1497,7 @@ def _selftest() -> int:
                "dataloader_train.generator":
                    "<nnunetv2.training.nnUNetTrainer.corrector_stratified_loader."
                    "StepStratifiednnUNetDataLoader object at 0x7f00>",
+               "network": "PlainConvUNet",
                "hostname": "masi-55", "torch_version": "2.6.0"}
         (fold_dir / "debug.json").write_text(json.dumps(dbg))
         rng = np.random.default_rng(0)
@@ -1504,7 +1527,26 @@ def _selftest() -> int:
         assert b["best_equals_final"] is True
         assert b["snapshots_found"] == {str(k): v for k, v in snaps.items()}
         assert b["ema"]["best_ema_epoch"] is not None
+        assert b["torch_compile"] is False and b["network_class"] == "PlainConvUNet"
         print("  ok    A1 reads a synthetic finished run: PASS, best == final, snapshots as fact (d)")
+
+        # torch.compile on, seen in the log or in debug.json -> STOP
+        log_p = fold_dir / "training_log_2026_7_16_12_25_30.txt"
+        log_p.write_text("2026-07-16 12:25:30.900000: Using torch.compile... \n" + fake_log(300))
+        rep = Report(quiet=True)
+        assert a1_b_run(rep, fold_dir, model, 0, loader, "300", "0.01")["torch_compile"] is True
+        assert sum("torch.compile ON" in s for s in rep.stops) == 1, rep.stops
+        log_p.write_text(fake_log(300))
+        (fold_dir / "debug.json").write_text(json.dumps({**dbg, "network": "OptimizedModule"}))
+        rep = Report(quiet=True)
+        assert a1_b_run(rep, fold_dir, model, 0, loader, "300", "0.01")["torch_compile"] is True
+        assert sum("torch.compile ON" in s for s in rep.stops) == 1, rep.stops
+        (fold_dir / "debug.json").write_text(json.dumps(dbg))
+        rep = Report(quiet=True)
+        assert a1_b_run(rep, fold_dir, model, 0, loader, "300", "0.01")["torch_compile"] is False
+        assert not rep.stops, rep.stops
+        print("  ok    A1: torch.compile off is read from B's log and debug.json; "
+              "the log line or a compiled network class is a STOP")
 
         # a snapshot whose stored epoch equals its label breaks fact (d) -> STOP
         save("checkpoint_epoch_0300.pth", 300, w_final)
