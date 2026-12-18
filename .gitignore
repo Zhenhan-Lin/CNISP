@@ -48,3 +48,8 @@ nnunet-c/logs/*
 !nnunet-c/logs/.gitkeep
 # Statistics output (generated, not tracked)
 statistics/*.txt
+# Single-stage control (D1): records, scratch folders and tables written on the GPU box
+nnunet-c/staging/_single_stage/
+mask_index_single_stage_*.json
+metrics_long_single_stage_*.csv
+simulation/evaluation/__pycache__
