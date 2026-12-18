@@ -18,7 +18,8 @@ files are never written), prints a report, and writes
       scan counts in plain words.
   A4  starting weights: Dataset835 fold-2 checkpoint vs the adapted checkpoint.
   A5  (listing only) test inputs / predictions of B and RUNBOOK Stage-7 artefacts.
-      The one-case re-prediction itself is nnunet-c/run_check_b_checkpoint.sh.
+      Report only: B is predicted again with checkpoint_final.pth (the one-case
+      re-prediction is nnunet-c/run_check_stored_prediction.sh).
   A6  the paper's table: mask_index.json / metrics_long.csv, the (case, step) pairs
       of arm "Cascade UNet", three of them recomputed with build_metrics.py.
   A7  (for reading) how the degraded CT reaches plan spacing in the baseline arm
@@ -749,6 +750,7 @@ def a2_modules(rep: Report, start_epoch_s: Optional[float], paper_mtime: Optiona
         rep.stop("A2", "nnunetv2 is not importable: installed copies cannot be compared")
         return out
     out["nnunet_trainer_dir"] = str(pkg)
+    out["nnunetv2_dir_mtime"] = pkg.parents[1].stat().st_mtime if pkg.parents[1].is_dir() else None
     rep.say(f"  installed in: {pkg}")
     rep.say(f"  start of B's training: {fmt_t(start_epoch_s)}")
     for name in ss.RUNTIME_MODULES:
@@ -1154,10 +1156,8 @@ def a5_listing(rep: Report, b_test_dir: Path, b_pred_dir: Path, fold_dir: Path,
     if not out["stage7"]:
         rep.ok("no Stage-7 selection artefact: no sign that a checkpoint was chosen with the test inputs")
     else:
-        rep.note("A5", "Stage-7 selection artefacts exist (listed above). The one-case check "
-                       "stops if the checkpoint that reproduces B's prediction is one that a "
-                       "selection over B's fold folder marked best, or if a selection folder "
-                       "for B has no summary.")
+        rep.note("A5", "Stage-7 selection artefacts exist (listed above). No checkpoint is selected "
+                       "any more: every stage-2 model is evaluated with checkpoint_final.pth.")
     return out
 
 
@@ -1330,6 +1330,62 @@ def a7_resampling(rep: Report, ref_ckpt: Path, pp_dir: Path, configuration: str)
 
 
 # ── main ─────────────────────────────────────────────────────────────
+REPORT_ONLY_TAGS = ("A5",)        # B's old test predictions: predicted again, so report only
+COMPARISON_TAGS = ("A6",)         # the paper's table: needed by comparisons, not by training
+
+
+def split_gates(stops: Sequence[str]) -> Dict:
+    """The STOP lines by what they gate. Everything that is not A5 or A6 (facts,
+    A1 to A4) is the training gate."""
+    tag = lambda s: s.split(":", 1)[0]                                   # noqa: E731
+    out = {"training": [s for s in stops if tag(s) not in REPORT_ONLY_TAGS + COMPARISON_TAGS],
+           "comparison": [s for s in stops if tag(s) in COMPARISON_TAGS],
+           "report_only": [s for s in stops if tag(s) in REPORT_ONLY_TAGS]}
+    out["training_status"] = "STOP" if out["training"] else "PASS"
+    out["comparison_status"] = "STOP" if out["comparison"] else "PASS"
+    return out
+
+
+REINSTALL_STATEMENT = (
+    "The byte-identical check of A2 shows only that the installed copies equal the repository "
+    "NOW. It does not show that they are the copies B and C ran with in July 2026: those were "
+    "lost when nnunetv2 was installed again. Whether this environment reproduces what the July "
+    "training exported is checked by the environment check (B0, check_env_reproduces.py).")
+REINSTALL_REASON = (
+    "The nnunetv2 package folder of the environment was installed again after the trainings of "
+    "B and C ended (on masi-55: dated 2026-09-28 14:48; B ended 2026-07-17 11:05, C 2026-07-17 "
+    "22:01), and the four runtime modules were no longer in it (inventory of 2026-12-18: A2, "
+    "four times 'not installed').")
+
+
+def module_reinstall_record(rep: Report, modules: Dict) -> Dict:
+    """Decision 3 of the regeneration task: the reinstall of the four runtime
+    modules, its date and its reason, written into inventory.json."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from lib import stage2_regen as rg
+    rep.head("A2 (addendum)  the runtime modules were installed again")
+    events = []
+    for f in sorted(rg.STAGING.glob("module_install*.json")) if rg.STAGING.is_dir() else []:
+        try:
+            events.append(dict(ss.load_json(f), record=str(f)))
+        except Exception as e:  # noqa: BLE001
+            rep.note("A2", f"cannot read {f}: {e}")
+    mt = [m.get("installed_mtime") for m in modules.get("modules", []) if m.get("installed_mtime")]
+    out = {"statement": REINSTALL_STATEMENT, "reason": REINSTALL_REASON, "install_records": events,
+           "installed_mtime_min": min(mt) if mt else None, "installed_mtime_max": max(mt) if mt else None,
+           "nnunetv2_dir_mtime": modules.get("nnunetv2_dir_mtime")}
+    for e in events:
+        rep.say(f"  install record {e.get('record')}: {e.get('date')} on {e.get('host')}, "
+                f"installed {e.get('installed')}")
+    if mt:
+        rep.say(f"  installed copies of the runtime modules are dated {fmt_t(min(mt))[:23]} .. {fmt_t(max(mt))[:23]}")
+    if not events:
+        rep.say("  no install record (module_install*.json): the date above is the files' own")
+    rep.note("A2", REINSTALL_STATEMENT)
+    rep.say(f"  reason: {REINSTALL_REASON}")
+    return out
+
+
 def torch_loader(path: Path):
     import torch
     return torch.load(str(path), map_location="cpu", weights_only=False)
@@ -1393,14 +1449,22 @@ def run(args) -> int:
     if args.skip_recompute:
         rep.stop("A6", "--skip-recompute was given: the paper's rows were not reproduced")
 
-    status = "STOP" if rep.stops else "PASS"
-    rep.head(f"INVENTORY: {status}")
-    for s in rep.stops:
-        rep.say(f"  STOP  {s}")
+    reinstall = module_reinstall_record(rep, modules)
+    gates = split_gates(rep.stops)
+    status, cmp_status = gates["training_status"], gates["comparison_status"]
+    rep.head(f"INVENTORY: training gate {status}; comparison gate {cmp_status}")
+    for s in gates["training"]:
+        rep.say(f"  STOP (training gate)    {s}")
+    for s in gates["comparison"]:
+        rep.say(f"  STOP (comparison gate)  {s}")
+    for s in gates["report_only"]:
+        rep.say(f"  REPORT ONLY             {s}")
     for n in rep.notes:
         rep.say(f"  NOTE  {n}")
-    if not rep.stops:
-        rep.say("  Every check passed. B is what the task text says; D1 can be built on it.")
+    rep.say("  Training gate: facts and A1 to A4 (with the environment check and the smoke test, "
+            "which are separate steps).")
+    rep.say("  Comparison gate: A6, and the new predictions of B (checked by the steps that compare).")
+    rep.say("  A5 describes B's OLD test predictions; they are predicted again, so it gates nothing.")
     # the files this inventory looked at; the launchers refuse to run when one of
     # them is no longer the same file (lib/single_stage.py check_pins)
     pins: List[Dict] = []
@@ -1423,7 +1487,10 @@ def run(args) -> int:
     pin("b_test_map", b_test_dir / "test_cases_map.json", tests.get("map_sha256"))
 
     inv = {
-        "status": status, "stop_reasons": rep.stops, "notes": rep.notes, "pins": pins,
+        "status": status, "stop_reasons": gates["training"],
+        "comparison_status": cmp_status, "comparison_stop_reasons": gates["comparison"],
+        "report_only": gates["report_only"], "module_reinstall": reinstall,
+        "notes": rep.notes, "pins": pins,
         "created": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "created_epoch_s": time.time(),
         "host": platform.node(), "git_head": ss.git_head(),
         "identity": {k: env.get(k) for k in (
@@ -1438,11 +1505,18 @@ def run(args) -> int:
     with open(out_path, "x") as f:
         json.dump(inv, f, indent=2, default=str)
     rep.say(f"\n  wrote {out_path}")
-    return 0 if status == "PASS" else 2
+    return 0 if status == "PASS" else 2      # the training gate; the comparison gate is in the record
 
 
 # ── self-test (no torch, no nnunetv2, no GPU box) ────────────────────
 def _selftest() -> int:
+    g = split_gates(["A2: x", "A5: old predictions", "A6: table", "fact d: y"])
+    assert g["training"] == ["A2: x", "fact d: y"] and g["comparison"] == ["A6: table"]
+    assert g["report_only"] == ["A5: old predictions"]
+    assert g["training_status"] == "STOP" and g["comparison_status"] == "STOP"
+    g = split_gates(["A5: old predictions"])
+    assert g["training_status"] == "PASS" and g["comparison_status"] == "PASS" and g["report_only"]
+    print("  ok    gates: facts and A1 to A4 gate training, A6 gates comparisons, A5 is report only")
     import pickle
     import numpy as np
     import pandas as pd

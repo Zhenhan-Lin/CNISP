@@ -1,46 +1,47 @@
 #!/usr/bin/env python3
-"""Grid alignment of the single-stage predictions (Task D1, part G).
+"""Grid-alignment arithmetic of Task D1, part G (pure functions and their self-test).
 
-Runs on every D1 prediction of a test run BEFORE any metric is read (the
-evaluation launcher refuses to start without its PASS record). It reads images
-and headers; it resamples nothing, changes no grid and writes no image.
+The check itself is run by nnunet-c/diagnostics/check_stage2_alignment.py, for
+the single-stage predictions and for every regenerated prediction folder of B
+and C. Nothing here resamples, changes a grid or writes an image.
 
-(i)  Grid. Shape and affine (within 1e-3) of each D1 prediction equal those of
-     its input CT and of B's stored prediction of the same (case, step).
+Two sets of predictions are compared: the NEW one (D1's, or the regenerated
+ones of B or C) and a REFERENCE (for D1: B's new predictions; for B and C: the
+old predictions of the same pairs).
+
+(i)  Grid. Shape and affine (within 1e-3) of each new prediction equal those of
+     its input CT and of the reference prediction of the same (case, step).
 
 (ii) Centre of mass along the slice axis. For each structure: the centre of mass
-     of the D1 prediction, of B's prediction and of the manual label, each on its
+     of the new prediction, of the reference and of the manual label, each on its
      own grid, taken to world mm through its own affine (no resampling). The
      slice axis is the world axis ``cnisp_slice_step_axis`` of the nnunet config
      that corrector.yaml names (0 = R-L, 1 = A-P, 2 = S-I). Reported per step as
-     the signed offsets D1-B, D1-label and B-label, in mm and as a fraction of the
-     slice spacing of the degraded scan (eff_res of the paper's index rounded to
-     3 decimals, per case; the mean is the mean of the per-case fractions).
+     the signed offsets new-reference, new-label and reference-label, in mm and
+     as a fraction of the slice spacing of the degraded scan (eff_res of the
+     paper's index rounded to 3 decimals, per case; the mean is the mean of the
+     per-case fractions).
 
 It FAILS when
-  R1  at a step with at least 5 cases, |mean(D1-B)| is more than 0.1 of the slice
-      spacing for any structure; or
+  R1  at a step with at least 5 cases, |mean(new-reference)| is more than 0.1 of
+      the slice spacing for any structure; or
   R2  at a step >= 3, all four structures are offset from the label in the same
       direction by more than 0.25 of the slice spacing. That is what a shift of
       half a slice spacing, or of (step-1)/2 native slices, looks like. R2 is
-      evaluated for D1-label and for B-label. An offset that B shares is
-      reported, not corrected: this check stops and says so.
+      evaluated for new-label and for reference-label. An offset that the
+      reference shares is reported, not corrected: this check stops and says so; or
+  R3  (regenerated B and C only) the offset new-reference grows with the step:
+      over all pairs, the least-squares slope of the offset in mm against the
+      slice spacing in mm has the same sign for all four structures and is more
+      than 0.05 in size for each (needs three different steps).
 
-    python3 nnunet-c/diagnostics/check_single_stage_alignment.py --fold 0 --selection subset
-    python3 nnunet-c/diagnostics/check_single_stage_alignment.py --fold 0 --selection subset --verify
     python3 nnunet-c/diagnostics/check_single_stage_alignment.py --self-test
-
-``--verify`` writes nothing: exit 0 only when the PASS record exists and was made
-for exactly the prediction files that are in the folder now.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import math
 import sys
-import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -54,8 +55,10 @@ R1_MIN_CASES = 5            # R1   a step with at least 5 cases
 R1_MAX_FRACTION = 0.10      # R1   |mean(D1-B)| above this fraction of the slice spacing
 R2_MIN_STEP = 3             # R2   at a step >= 3
 R2_MAX_FRACTION = 0.25      # R2   all four structures beyond this, same direction
+R3_MIN_STEPS = 3            # R3   needs this many different steps
+R3_MAX_SLOPE = 0.05         # R3   mm of offset per mm of slice spacing, all structures, same sign
+D1_NAMES = ("D1", "B")      # (new, reference) in the messages
 OFFSETS = ("d1_b", "d1_label", "b_label")
-OFFSET_NAMES = {"d1_b": "D1-B", "d1_label": "D1-label", "b_label": "B-label"}
 
 
 # ── arithmetic (numpy only) ──────────────────────────────────────────
@@ -91,22 +94,26 @@ def same_grid(shape_a, affine_a, shape_b, affine_b, atol: float = AFFINE_ATOL) -
                                  np.asarray(affine_b, dtype=float), atol=atol)))
 
 
-def measure_case(d1: Tuple[np.ndarray, np.ndarray], b: Tuple[np.ndarray, np.ndarray],
+def measure_case(d1: Tuple[np.ndarray, np.ndarray], b: Optional[Tuple[np.ndarray, np.ndarray]],
                  label: Tuple[np.ndarray, np.ndarray], ct_shape, ct_affine,
-                 labels: Dict[str, int], ras_axis: int) -> Tuple[List[str], Dict[str, Dict]]:
-    """One (case, step). ``d1``, ``b``, ``label`` are (label array in the nnU-Net
-    scheme, affine), each on its own grid. Returns (grid problems, per structure
-    {'d1', 'b', 'label'} world coordinates along the slice axis, None when empty)."""
+                 labels: Dict[str, int], ras_axis: int,
+                 names: Tuple[str, str] = D1_NAMES) -> Tuple[List[str], Dict[str, Dict]]:
+    """One (case, step). ``d1`` (the new prediction), ``b`` (the reference, or
+    None when there is none to compare with), ``label`` are (label array in the
+    nnU-Net scheme, affine), each on its own grid. Returns (grid problems, per
+    structure {'d1', 'b', 'label'} world coordinates along the slice axis, None
+    when empty)."""
+    new, ref = names
     problems = []
     if not same_grid(d1[0].shape, d1[1], ct_shape, ct_affine):
-        problems.append("D1 prediction is not on the grid of its input CT")
-    if not same_grid(d1[0].shape, d1[1], b[0].shape, b[1]):
-        problems.append("D1 prediction is not on the grid of B's prediction")
+        problems.append(f"{new} prediction is not on the grid of its input CT")
+    if b is not None and not same_grid(d1[0].shape, d1[1], b[0].shape, b[1]):
+        problems.append(f"{new} prediction is not on the grid of {ref}'s prediction")
     coms: Dict[str, Dict] = {}
     for name, lab in labels.items():
         coms[name] = {
             "d1": com_world_axis(d1[0] == lab, d1[1], ras_axis),
-            "b": com_world_axis(b[0] == lab, b[1], ras_axis),
+            "b": None if b is None else com_world_axis(b[0] == lab, b[1], ras_axis),
             "label": com_world_axis(label[0] == lab, label[1], ras_axis),
         }
     return problems, coms
@@ -141,33 +148,35 @@ def summarise(rows: Sequence[Dict], structures: Sequence[str]) -> List[Dict]:
     return out
 
 
-def evaluate(summary: Sequence[Dict], structures: Sequence[str]) -> Tuple[List[str], List[str]]:
-    """The two rules. Returns (failures, notes)."""
+def evaluate(summary: Sequence[Dict], structures: Sequence[str],
+             names: Tuple[str, str] = D1_NAMES, has_reference: bool = True) -> Tuple[List[str], List[str]]:
+    """R1 and R2. Returns (failures, notes). ``names`` = (new, reference)."""
+    new, ref = names
     failures: List[str] = []
     notes: List[str] = []
     for step in sorted({e["step"] for e in summary}):
         at = {e["structure"]: e for e in summary if e["step"] == step}
         # R1
-        for s in structures:
+        for s in structures if has_reference else ():
             e = at[s]
             n, m = e["n_d1_b"], e["mean_d1_b_frac"]
             if n < R1_MIN_CASES:
                 continue
             if abs(m) > R1_MAX_FRACTION:
                 failures.append(
-                    f"R1 step {step}, {s}: mean(D1-B) = {m:+.3f} of the slice spacing "
+                    f"R1 step {step}, {s}: mean({new}-{ref}) = {m:+.3f} of the slice spacing "
                     f"({e['mean_d1_b_mm']:+.3f} mm, n={n}); limit {R1_MAX_FRACTION}")
-        if any(at[s]["n_d1_b"] < R1_MIN_CASES for s in structures):
+        if has_reference and any(at[s]["n_d1_b"] < R1_MIN_CASES for s in structures):
             notes.append(f"step {step}: fewer than {R1_MIN_CASES} cases "
                          f"({min(at[s]['n_d1_b'] for s in structures)}); R1 not applied")
         # R2
         if step < R2_MIN_STEP:
             continue
         tripped = {}
-        for o in ("d1_label", "b_label"):
+        for o in ("d1_label", "b_label") if has_reference else ("d1_label",):
             m = [at[s][f"mean_{o}_frac"] for s in structures]
             if any(v is None for v in m):
-                notes.append(f"step {step}: {OFFSET_NAMES[o]} undefined for a structure "
+                notes.append(f"step {step}: {offset_name(o, names)} undefined for a structure "
                              f"(empty mask); R2 not applied to it")
                 tripped[o] = False
                 continue
@@ -175,199 +184,78 @@ def evaluate(summary: Sequence[Dict], structures: Sequence[str]) -> Tuple[List[s
             if tripped[o]:
                 tripped[o + "_text"] = ", ".join(f"{s} {v:+.3f}" for s, v in zip(structures, m))
         if tripped.get("d1_label"):
-            shared = ("B's predictions show the same offset (B-label: "
-                      f"{tripped['b_label_text']}): reported, not corrected"
-                      if tripped.get("b_label") else "B's predictions do not show it")
+            shared = "there is no reference to compare with" if not has_reference else (
+                f"{ref}'s predictions show the same offset ({ref}-label: "
+                f"{tripped['b_label_text']}): reported, not corrected"
+                if tripped.get("b_label") else f"{ref}'s predictions do not show it")
             failures.append(
-                f"R2 step {step}: all {len(structures)} structures of D1 are offset from the label in "
+                f"R2 step {step}: all {len(structures)} structures of {new} are offset from the label in "
                 f"the same direction by more than {R2_MAX_FRACTION} of the slice spacing "
                 f"({tripped['d1_label_text']}). {shared}.")
         elif tripped.get("b_label"):
             failures.append(
-                f"R2 step {step}: all {len(structures)} structures of B's stored predictions are offset "
+                f"R2 step {step}: all {len(structures)} structures of {ref}'s predictions are offset "
                 f"from the label in the same direction by more than {R2_MAX_FRACTION} of the slice "
-                f"spacing ({tripped['b_label_text']}); D1's are not. This is an offset in the paper's "
-                f"arm: reported, not corrected.")
+                f"spacing ({tripped['b_label_text']}); {new}'s are not. This is an offset in the "
+                f"reference: reported, not corrected.")
     return failures, notes
 
 
-def print_summary(summary: Sequence[Dict], structures: Sequence[str]) -> None:
+def step_trend(rows: Sequence[Dict], structures: Sequence[str]) -> Dict:
+    """R3: does the offset new-reference grow with the step? Per structure the
+    least-squares slope of the per-pair offset (mm) against the slice spacing
+    (mm), over all pairs with both masks non-empty."""
+    out: Dict = {"slopes": {}, "n": {}, "n_steps": len({int(r["step"]) for r in rows if r["d1_b"] is not None})}
+    for s in structures:
+        pts = [(float(r["slice_spacing"]), float(r["d1_b"])) for r in rows
+               if r["structure"] == s and r["d1_b"] is not None]
+        out["n"][s] = len(pts)
+        x = np.array([q[0] for q in pts])
+        out["slopes"][s] = (float(np.polyfit(x, np.array([q[1] for q in pts]), 1)[0])
+                            if len(pts) >= 3 and np.ptp(x) > 0 else None)
+    return out
+
+
+def evaluate_trend(trend: Dict, structures: Sequence[str],
+                   names: Tuple[str, str] = D1_NAMES) -> Tuple[List[str], List[str]]:
+    new, ref = names
+    sl = [trend["slopes"].get(s) for s in structures]
+    if trend["n_steps"] < R3_MIN_STEPS or any(v is None for v in sl):
+        return [], [f"R3 not applied: {trend['n_steps']} step(s) with a defined {new}-{ref} offset "
+                    f"(needs {R3_MIN_STEPS})"]
+    text = ", ".join(f"{s} {v:+.4f}" for s, v in zip(structures, sl))
+    if all(v > R3_MAX_SLOPE for v in sl) or all(v < -R3_MAX_SLOPE for v in sl):
+        return [f"R3: the offset {new}-{ref} along the slice axis grows with the step for all "
+                f"{len(structures)} structures in the same direction (mm per mm of slice spacing: "
+                f"{text}); limit {R3_MAX_SLOPE}"], []
+    return [], [f"R3 slope of {new}-{ref} (mm per mm of slice spacing): {text}; limit {R3_MAX_SLOPE}, "
+                f"all structures, same sign"]
+
+
+def offset_name(o: str, names: Tuple[str, str] = D1_NAMES) -> str:
+    new, ref = names
+    return {"d1_b": f"{new}-{ref}", "d1_label": f"{new}-label", "b_label": f"{ref}-label"}[o]
+
+
+def print_summary(summary: Sequence[Dict], structures: Sequence[str],
+                  names: Tuple[str, str] = D1_NAMES) -> None:
     def cell(e, o):
         if e[f"mean_{o}_mm"] is None:
             return f"{'-':>9} {'-':>7} {e[f'n_{o}']:>3}"
         return f"{e[f'mean_{o}_mm']:>+9.3f} {e[f'mean_{o}_frac']:>+7.3f} {e[f'n_{o}']:>3}"
     print("  mean signed offset along the slice axis: mm, fraction of the slice spacing, n")
     print(f"  {'step':>4} {'cases':>5}  {'structure':<9} "
-          + "  ".join(f"{OFFSET_NAMES[o]:>21}" for o in OFFSETS))
+          + "  ".join(f"{offset_name(o, names):>21}" for o in OFFSETS))
     for e in summary:
         print(f"  {e['step']:>4} {e['n_cases']:>5}  {e['structure']:<9} "
               + "  ".join(cell(e, o) for o in OFFSETS))
 
 
-# ── the real run ─────────────────────────────────────────────────────
 def native_slice_spacing(label_affine: np.ndarray, ras_axis: int) -> float:
     """Voxel size of the label grid along the voxel axis closest to the world slice axis."""
     a = np.asarray(label_affine, dtype=float)
     vox_ax = int(np.argmax(np.abs(a[ras_axis, :3])))
     return float(np.linalg.norm(a[:3, vox_ax]))
-
-
-def run(args) -> int:
-    import nibabel as nib
-    import yaml
-    sys.path.insert(0, str(ss.NNUNET_C / "scripts"))
-    import single_stage_env as sse
-    nn_labels = ss.nnunet_labels()                  # label ids (single copy, via lib/labels.py)
-    from lib.labels import remap_to_nnunet          # manual label -> nnU-Net scheme (single copy)
-
-    inv_path = Path(args.inventory)
-    inv = ss.load_inventory(inv_path)
-    env = ss.corrector_env(ss.B_CONTROL, args.config)
-    sse.check_identity(inv, env)
-    ss.check_pins(inv, whats=("b_test_map", "paper_mask_index"))
-    chk = sse.gate_checkpoint(inv_path)
-    fold = inv["b_run"]["fold"]
-    if str(args.fold) != str(fold):
-        raise ss.Stop(f"fold {args.fold} is not the fold B was trained on ({fold})")
-    names = ss.run_names(fold, args.selection, args.chk, chk["checkpoint_rule"],
-                         inv["paper"]["metrics_csv"])
-    record_path = Path(names["S_ALIGNMENT_JSON"])
-    pred_dir = Path(names["S_PRED_DIR"])
-    s_map = ss.load_json(names["S_MAP"])
-    cases = s_map["cases"]
-    structures = list(s_map.get("structures", list(nn_labels)))
-    labels = {s: int(nn_labels[s]) for s in structures}
-    spacing_of = {p["case_id"]: p["slice_spacing"] for p in inv["paper"]["pairs"]}
-
-    if args.verify:
-        return verify(record_path, pred_dir, cases, inv_path)
-    ss.refuse_overwrite(record_path)
-
-    cfg_yaml = env.get("NNUNET_CONFIG_YAML")
-    if not cfg_yaml or not Path(cfg_yaml).is_file():
-        raise ss.Stop(f"the nnunet config that corrector.yaml names is not there: {cfg_yaml!r}")
-    with open(cfg_yaml) as f:
-        ncfg = yaml.safe_load(f) or {}
-    if "cnisp_slice_step_axis" not in ncfg:
-        raise ss.Stop(f"{cfg_yaml} has no cnisp_slice_step_axis: the slice axis is not stated")
-    ras_axis = int(ncfg["cnisp_slice_step_axis"])
-    b_pred_dir = Path(inv["test_inputs"]["b_pred_dir"])
-    in_dir = Path(names["S_INPUT_DIR"])
-
-    print("=" * 78)
-    print(f"[align] fold {fold}, {args.selection}, checkpoint {names['S_CHK']}: {len(cases)} predictions")
-    print(f"[align] D1 predictions: {pred_dir}")
-    print(f"[align] B predictions:  {b_pred_dir}")
-    print(f"[align] slice axis: world axis {ras_axis} (cnisp_slice_step_axis in {cfg_yaml})")
-    print("=" * 78)
-
-    missing = [c for c, e in cases.items() if not (pred_dir / e["pred_file"]).is_file()]
-    if missing:
-        raise ss.Stop(f"{len(missing)} of {len(cases)} D1 predictions are missing in {pred_dir}, "
-                      f"e.g. {missing[:3]}. The check runs on every prediction of the run.")
-
-    rows: List[Dict] = []
-    grid_failures: List[str] = []
-    files: Dict[str, str] = {}
-    ratios: List[float] = []
-    for i, (cid, c) in enumerate(sorted(cases.items()), 1):
-        sp = ss.slice_spacing(spacing_of.get(cid))
-        if sp is None:
-            raise ss.Stop(f"{cid}: no slice spacing (eff_res) in the paper's index")
-        p_d1, p_b = pred_dir / c["pred_file"], b_pred_dir / c["pred_file"]
-        p_ct, p_gt = in_dir / f"{cid}_0000.nii.gz", Path(c["gt_label_path"])
-        for p in (p_b, p_ct, p_gt):
-            if not p.exists():
-                raise ss.Stop(f"{cid}: missing {p}")
-        d1_img, b_img, ct_img, gt_img = (nib.load(str(p)) for p in (p_d1, p_b, p_ct, p_gt))
-        stv = {k: int(v) for k, v in c["gt_struct_to_value"].items()}
-        gt_nn = remap_to_nnunet(np.asanyarray(gt_img.dataobj), stv, structures)
-        problems, coms = measure_case(
-            (np.asanyarray(d1_img.dataobj), d1_img.affine),
-            (np.asanyarray(b_img.dataobj), b_img.affine),
-            (gt_nn, gt_img.affine), ct_img.shape, ct_img.affine, labels, ras_axis)
-        grid_failures += [f"(i) {cid}: {p}" for p in problems]
-        geo = int(c["step"]) * native_slice_spacing(gt_img.affine, ras_axis)
-        ratios.append(sp / geo if geo > 0 else float("nan"))
-        for s in structures:
-            rows.append({"case_id": cid, "source_id": c.get("source_id"), "step": int(c["step"]),
-                         "slice_spacing": sp, "structure": s, **coms[s], **offsets_of(coms[s])})
-        files[cid] = ss.sha256_file(p_d1)
-        print(f"  [{i}/{len(cases)}] {cid}  slice spacing {sp:.3f} mm  "
-              + ("grid ok" if not problems else "GRID DIFFERS"), flush=True)
-
-    summary = summarise(rows, structures)
-    failures, notes = evaluate(summary, structures)
-    failures = grid_failures + failures
-    n_empty = sum(1 for r in rows if r["d1"] is None or r["b"] is None or r["label"] is None)
-    if n_empty:
-        notes.append(f"{n_empty} (case, structure) entries have an empty mask in D1, B or the label; "
-                     f"their offsets are undefined and not in the means")
-    fin = [r for r in ratios if math.isfinite(r)]
-    if fin:
-        notes.append(f"slice spacing used (eff_res) / (step x label voxel size along the slice axis): "
-                     f"{min(fin):.3f} .. {max(fin):.3f} over {len(fin)} cases (for reading)")
-
-    print("-" * 78)
-    print(f"(i) grid: {len(cases) - len({f.split(':')[0] for f in grid_failures})} of {len(cases)} D1 "
-          f"predictions on the grid of their input CT and of B's prediction")
-    print("(ii) centre of mass along the slice axis")
-    print_summary(summary, structures)
-    print(f"  for scale: half a slice spacing is 0.500; (step-1)/2 native slices is "
-          + ", ".join(f"{(s - 1) / (2 * s):.3f} at step {s}"
-                      for s in sorted({e['step'] for e in summary})))
-    for n in notes:
-        print(f"  note  {n}")
-    status = "PASS" if not failures else "FAIL"
-    for f in failures:
-        print(f"  FAIL  {f}")
-    print("-" * 78)
-    print(f"ALIGNMENT: {status}")
-    if failures:
-        print("Nothing is corrected here. No metric of this run is to be read; tell the person "
-              "who owns the comparison.")
-
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(record_path, "x") as f:
-        json.dump({
-            "status": status, "failures": failures, "notes": notes,
-            "fold": fold, "selection": args.selection, "checkpoint": names["S_CHK"],
-            "pred_dir": str(pred_dir), "b_pred_dir": str(b_pred_dir),
-            "ras_axis": ras_axis, "nnunet_config": str(cfg_yaml),
-            "rules": {"affine_atol": AFFINE_ATOL, "r1_min_cases": R1_MIN_CASES,
-                      "r1_max_fraction": R1_MAX_FRACTION, "r2_min_step": R2_MIN_STEP,
-                      "r2_max_fraction": R2_MAX_FRACTION},
-            "n_cases": len(cases), "per_step": summary, "per_case": rows, "files": files,
-            "inventory_sha256": ss.sha256_file(inv_path),
-            "created": time.strftime("%Y-%m-%d %H:%M:%S"), "git_head": ss.git_head(),
-        }, f, indent=1)
-    print(f"[align] record -> {record_path}")
-    return 0 if status == "PASS" else 2
-
-
-def verify(record_path: Path, pred_dir: Path, cases: Dict, inv_path: Path) -> int:
-    """Exit 0 only when the PASS record covers exactly the predictions that are there now."""
-    if not record_path.is_file():
-        raise ss.Stop(f"no alignment record at {record_path}. Run the alignment check first: "
-                      f"no metric is read before it.")
-    rec = ss.load_json(record_path)
-    if rec.get("status") != "PASS":
-        raise ss.Stop(f"the alignment check did not pass ({record_path}):\n"
-                      + "\n".join(f"      - {f}" for f in rec.get("failures", [])))
-    if rec.get("inventory_sha256") != ss.sha256_file(inv_path):
-        raise ss.Stop(f"{record_path} was made for another inventory")
-    files = rec.get("files", {})
-    if set(files) != set(cases):
-        raise ss.Stop(f"{record_path} covers {len(files)} predictions, the run has {len(cases)}: "
-                      f"the check runs on every prediction. Move the record away and run it again.")
-    changed = [c for c, e in cases.items()
-               if not (pred_dir / e["pred_file"]).is_file()
-               or ss.sha256_file(pred_dir / e["pred_file"]) != files[c]]
-    if changed:
-        raise ss.Stop(f"{len(changed)} prediction(s) are not the files the alignment check read, "
-                      f"e.g. {changed[:3]}. Move the record away and run the check again.")
-    print(f"[align] PASS record verified for {len(cases)} predictions: {record_path}")
-    return 0
 
 
 # ── self-test: synthetic masks, in memory only ───────────────────────
@@ -421,6 +309,7 @@ def _scenario(labels, cases_per_step: Dict[int, int], shift_d1, shift_b, seed=0,
                              "slice_spacing": sp, "structure": s, **coms[s], **offsets_of(coms[s])})
     summary = summarise(rows, list(labels))
     failures, notes = evaluate(summary, list(labels))
+    _scenario.rows = rows
     return problems + failures, notes, summary
 
 
@@ -476,8 +365,8 @@ def _selftest() -> int:
           "R1 silent")
 
     f, _, _ = _scenario(labels, counts, none, half)
-    assert any("B's stored predictions are offset" in x for x in f), f
-    print("  ok    only B moved                       -> FAIL (R1, and R2 names B's stored predictions)")
+    assert any("structures of B's predictions are offset" in x for x in f), f
+    print("  ok    only B moved                       -> FAIL (R1, and R2 names B's predictions)")
 
     mixed = lambda step, sp, dz: [0.4 * sp, -0.4 * sp, 0.4 * sp, -0.4 * sp]   # noqa: E731
     f, _, _ = _scenario(labels, counts, mixed, mixed)
@@ -517,6 +406,43 @@ def _selftest() -> int:
     ff, nn = evaluate(sm, struct)
     assert ff == [] and any("undefined" in n for n in nn)
     print("  ok    an empty mask gives an undefined offset (not 0); the rules skip it and say so")
+
+    # R3 (regenerated B and C): an offset new-old that grows with the step
+    nm = ("new", "old")
+    grow = lambda step, sp, dz: [0.08 * sp] * 4                              # noqa: E731
+    f, _, _ = _scenario(labels, {2: 3, 3: 3, 6: 3, 9: 3}, grow, none)
+    assert f == [], f                                    # below R1 (0.1), fewer than 5 cases anyway
+    tr = step_trend(_scenario.rows, struct)
+    ff, _ = evaluate_trend(tr, struct, nm)
+    assert len(ff) == 1 and ff[0].startswith("R3") and "new-old" in ff[0], ff
+    assert all(abs(v - 0.08) < 0.02 for v in tr["slopes"].values()), tr["slopes"]
+    _scenario(labels, {2: 3, 3: 3, 6: 3, 9: 3}, none, none)
+    ff, nn = evaluate_trend(step_trend(_scenario.rows, struct), struct, nm)
+    assert ff == [] and nn and "R3 slope" in nn[0]
+    const = lambda step, sp, dz: [0.3] * 4                                   # noqa: E731
+    _scenario(labels, {2: 3, 3: 3, 6: 3, 9: 3}, const, none)
+    ff, _ = evaluate_trend(step_trend(_scenario.rows, struct), struct, nm)
+    assert ff == [], ff                                  # a constant offset does not grow (R1 judges it)
+    opp = lambda step, sp, dz: [0.08 * sp, -0.08 * sp, 0.08 * sp, -0.08 * sp]  # noqa: E731
+    _scenario(labels, {2: 3, 3: 3, 6: 3, 9: 3}, opp, none)
+    assert evaluate_trend(step_trend(_scenario.rows, struct), struct, nm)[0] == []
+    _scenario(labels, {3: 6, 6: 6}, grow, none)
+    ff, nn = evaluate_trend(step_trend(_scenario.rows, struct), struct, nm)
+    assert ff == [] and "R3 not applied" in nn[0]
+    print(f"  ok    R3: an offset new-old of 0.08 of the slice spacing (below R1) that grows with the step "
+          f"-> FAIL (slope {tr['slopes'][struct[0]]:+.3f}); none, a constant one, opposite directions "
+          f"-> not R3; two steps only -> not applied, said in a note")
+
+    # no reference (inputs changed after the old predictions): grid against the CT and R2 only
+    rng = np.random.default_rng(2)
+    d1, b, lab, ct_shape, ct_aff = _synthetic(6, 0.6, [1.8] * 4, [0] * 4, rng, labels)
+    pr, coms = measure_case(d1, None, lab, ct_shape, ct_aff, labels, 2, nm)
+    assert pr == [] and all(c["b"] is None for c in coms.values())
+    rows = [{"case_id": "a", "step": 6, "slice_spacing": 3.6, "structure": s2, **coms[s2],
+             **offsets_of(coms[s2])} for s2 in struct]
+    ff, nn = evaluate(summarise(rows, struct), struct, nm, has_reference=False)
+    assert len(ff) == 1 and ff[0].startswith("R2 step 6") and "no reference" in ff[0], ff
+    print("  ok    without a reference: grid against the input CT and R2 against the label still judge")
     print("SINGLE-STAGE ALIGNMENT SELF-TEST PASSED")
     return 0
 
@@ -524,20 +450,13 @@ def _selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--fold")
-    ap.add_argument("--selection", choices=ss.SELECTIONS)
-    ap.add_argument("--chk", default=None, help="checkpoint of the run (default: B's checkpoint rule)")
-    ap.add_argument("--verify", action="store_true",
-                    help="write nothing; exit 0 only when the PASS record matches the predictions")
-    ap.add_argument("--config", default=None, help="corrector.yaml (default: the repo's)")
-    ap.add_argument("--inventory", default=str(ss.INVENTORY_JSON))
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return _selftest()
-    if args.fold is None or not args.selection:
-        ap.error("--fold and --selection are required")
-    return run(args)
+    ap.error("this file holds the arithmetic; the check is run by "
+             "nnunet-c/diagnostics/check_stage2_alignment.py --arm <S|B|C> --fold <f> --selection <subset|all>")
+    return 2
 
 
 if __name__ == "__main__":

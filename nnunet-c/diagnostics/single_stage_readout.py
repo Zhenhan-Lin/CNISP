@@ -232,16 +232,8 @@ def run_training(args) -> int:
         print(f"  D1's {BEST} and {FINAL} hold the same weights: {'YES' if same else 'NO'}")
     print(f"  B's {BEST} and {FINAL} hold the same weights: "
           f"{'YES' if b.get('best_equals_final') else 'NO'} (inventory)")
-    try:
-        rule = ss.load_checkpoint_rule()["checkpoint_rule"]
-        print(f"  B's checkpoint rule: {rule}  -> D1's test predictions use D1's {rule}")
-        if same is False:
-            other = FINAL if rule == BEST else BEST
-            print(f"  F3 applies: the subset once more with {other} (CHK={other}), as a sensitivity check.")
-        elif same:
-            print("  F3 does not apply: both files hold the same weights.")
-    except SystemExit:
-        print("  B's checkpoint rule is not named yet (run_check_b_checkpoint.sh).")
+    print(f"  Every stage-2 model is evaluated with {FINAL}: D1's test predictions use D1's {FINAL}, B's "
+          f"new ones B's {FINAL}. No checkpoint is selected.")
 
     continued = False
     print("\n-- 4  debug.json of the D1 training against B's, key by key " + "-" * 17)
@@ -303,15 +295,17 @@ def run_dice(args) -> int:
     inv = ss.load_inventory(inv_path)
     env = ss.corrector_env(ss.B_CONTROL, args.config)
     sse.check_identity(inv, env)
-    chk = sse.gate_checkpoint(inv_path)
     fold = inv["b_run"]["fold"]
     if str(args.fold) != str(fold):
         raise ss.Stop(f"fold {args.fold} is not the fold B was trained on ({fold})")
-    names = ss.run_names(fold, args.selection, args.chk, chk["checkpoint_rule"],
-                         inv["paper"]["metrics_csv"])
-    for k in ("S_EVAL_CSV", "S_B_EVAL_CSV"):
-        if not Path(names[k]).is_file():
-            raise ss.Stop(f"no {names[k]}: run nnunet-c/run_eval_single_stage.sh first")
+    names = ss.run_names(fold, args.selection)
+    b_new = sse.gate_comparison(inv_path, env, fold, args.selection, inv["paper"]["mask_index"])
+    names["S_B_EVAL_CSV"] = b_new["R_EVAL_CSV"]
+    if not Path(names["S_EVAL_CSV"]).is_file():
+        raise ss.Stop(f"no {names['S_EVAL_CSV']}: run nnunet-c/run_eval_single_stage.sh first")
+    if not Path(names["S_B_EVAL_CSV"]).is_file():
+        raise ss.Stop(f"no {names['S_B_EVAL_CSV']}: run nnunet-c/run_eval_regenerated.sh B {fold} "
+                      f"{args.selection} first")
     cols_s, s_rows = read_eval_csv(names["S_EVAL_CSV"])
     cols_b, b_rows = read_eval_csv(names["S_B_EVAL_CSV"])
     dice_cols = [c for c in cols_s if c.startswith("dice_")]
@@ -323,10 +317,9 @@ def run_dice(args) -> int:
 
     print("=" * 100)
     print(f"F2  Dice (diagnostics/eval_corrector.py), fold {fold}, {args.selection}, "
-          f"D1 checkpoint {names['S_CHK']}"
-          + ("   [SENSITIVITY run, not B's checkpoint rule]" if names["S_SENSITIVITY"] == "1" else ""))
+          f"both arms with {names['S_CHK']}")
     print(f"    D1: {names['S_EVAL_CSV']}")
-    print(f"    B : {names['S_B_EVAL_CSV']}   (B's stored predictions, same code, same pairs)")
+    print(f"    B : {names['S_B_EVAL_CSV']}   (B's NEW predictions, same code, same pairs)")
     print(f"    pairs in the map: {n_map}; scored for D1: {len(s_rows)}; for B: {len(b_rows)}; "
           f"both: {len(lines)}")
     print("=" * 100)
@@ -532,7 +525,6 @@ def main() -> int:
     ap.add_argument("what", nargs="?", choices=("training", "dice"))
     ap.add_argument("--fold")
     ap.add_argument("--selection", choices=ss.SELECTIONS)
-    ap.add_argument("--chk", default=None, help="checkpoint of the test run (default: B's checkpoint rule)")
     ap.add_argument("--config", default=None, help="corrector.yaml (default: the repo's)")
     ap.add_argument("--inventory", default=str(ss.INVENTORY_JSON))
     ap.add_argument("--self-test", action="store_true")

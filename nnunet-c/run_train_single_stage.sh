@@ -15,11 +15,16 @@
 #   * the preprocessed arrays and splits_final.json of Dataset855 (nothing is
 #     preprocessed, resampled or planned again)
 #
-# It refuses to start unless the inventory says PASS, the one-case check has named
-# B's checkpoint rule, and the smoke test has passed.
+# Training gate: the inventory's training gate (facts, A1 to A4), the environment
+# check (B0) and the smoke test passed. It does not wait for the new predictions
+# of B and C; every comparison does.
+# It refuses to run when an installed runtime module, corrector_resampling.py or
+# the single-stage trainer differs from the repository's, and installs nothing.
+# Their SHA-256, the host, the GPU and the nnunetv2 / torch versions are recorded
+# in nnunet-c/staging/_single_stage/runs/train_fold<fold>_<time>.json.
 #
 # Reads:  the above.
-# Writes: nnunetv2/training/nnUNetTrainer/nnUNetTrainer_OrbitalSingleStage.py (if absent)
+# Writes: that record, and
 #         $nnUNet_results/Dataset855_*/nnUNetTrainer_OrbitalSingleStage__nnUNetPlansFinetuneSingle__3d_fullres/
 #         A fresh start refuses a fold folder that already exists.
 #
@@ -37,26 +42,26 @@ FOLD="${1:?usage: CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_train_single_stag
 # torch.compile off, as run_train.sh has it for B
 export nnUNet_compile=f
 
-# Gates (each one stops the launcher): inventory PASS and its files unchanged;
-# B's checkpoint rule named; derived plan exact; smoke test passed for this
-# inventory, plan, trainer file and Dataset835 checkpoint.
+# Gates (each one stops the launcher): inventory training gate PASS and its files
+# unchanged; environment check passed; installed modules are the repository's;
+# derived plan exact; smoke test passed for this inventory, plan, trainer file
+# and Dataset835 checkpoint.
 # Also exports CORRECTOR_EPOCHS / _LR / _STRATA / _STRATIFIED (and the prior-aug
 # knobs, which have no effect without prior channels) with B's recorded values.
 # A fold other than the one B was trained on is refused there too (same fold, same split).
+RUN_RECORD="$HERE/staging/_single_stage/runs/train_fold${FOLD}_$(date +%Y%m%d_%H%M%S).json"
 S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --fold "$FOLD" \
-    --require checkpoint --require plan --require smoke --export-training-env)" || exit 1
+    --require env --require modules --require plan --require smoke --export-training-env \
+    --record "$RUN_RECORD" --what "training of the single-stage control, fold $FOLD, RESUME=${RESUME:-0}")" || exit 1
 eval "$S_ENV"
-
-# (6b) of run_train.sh, without overwriting: B's four runtime modules are verified
-# against the repo's (a difference stops), the new trainer is added.
-python3 "$HERE/scripts/install_single_stage_modules.py"
 
 FOLD_DIR="$S_MODEL_DIR/fold_$FOLD"
 echo "================================================================"
 echo "[train-S] dataset $CTRL_DATASET_ID ($CTRL_DATASET_NAME)  $CONFIGURATION  fold $FOLD"
 echo "[train-S] plan $S_PLAN_NAME   trainer $S_TRAINER"
 echo "[train-S] results -> $FOLD_DIR"
-echo "[train-S] GPU: CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES   nnUNet_compile=$nnUNet_compile"
+echo "[train-S] host $(hostname)   GPU: CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES   nnUNet_compile=$nnUNet_compile"
+echo "[train-S] run record (modules, versions): $RUN_RECORD"
 echo "[train-S] B's recorded settings, exported:"
 env | grep '^CORRECTOR_' | sort | sed 's/^/[train-S]   /'
 echo "================================================================"

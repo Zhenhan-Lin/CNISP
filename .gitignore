@@ -52,4 +52,8 @@ statistics/*.txt
 nnunet-c/staging/_single_stage/
 mask_index_single_stage_*.json
 metrics_long_single_stage_*.csv
+# Regenerated stage-2 predictions: records, scratch folders and tables written on the GPU box
+nnunet-c/staging/_stage2_regen/
+mask_index_regenerated_*.json
+metrics_long_regenerated_*
 simulation/evaluation/__pycache__

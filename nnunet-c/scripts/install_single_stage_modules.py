@@ -14,6 +14,14 @@ that is already installed is ever overwritten.
   * the new trainer nnUNetTrainer_OrbitalSingleStage:
         not installed -> copied;  identical -> left alone;  different -> STOP.
 
+Each run that installs something writes a record with its date
+(nnunet-c/staging/_stage2_regen/module_install*.json); the inventory copies it
+into inventory.json. An installed copy shows that it equals the repository now,
+not what B and C ran with in July; the environment check (B0) covers that.
+
+The launchers do not call this script: they refuse to run when an installed
+copy is missing or different, and install nothing.
+
 Usage (GPU box):
     python3 nnunet-c/scripts/install_single_stage_modules.py           # verify + install
     python3 nnunet-c/scripts/install_single_stage_modules.py --check   # verify only, write nothing
@@ -23,12 +31,16 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
+import platform
 import shutil
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib import single_stage as ss  # noqa: E402
+from lib import stage2_regen as rg  # noqa: E402
 
 
 def _diff(a: Path, b: Path, n: int = 200) -> str:
@@ -50,6 +62,7 @@ def run(check_only: bool) -> int:
     pkg = ss.nnunet_trainer_dir()
     print(f"[install] nnunetv2 trainer folder: {pkg}")
     problems = []
+    installed = []
     for name in ss.RUNTIME_MODULES + (ss.S_TRAINER_FILE,):
         repo = ss.ENGINE_DIR / name
         if not repo.is_file():
@@ -67,6 +80,7 @@ def run(check_only: bool) -> int:
                 with open(dst, "xb") as f, open(repo, "rb") as src:
                     shutil.copyfileobj(src, f)
                 print(f"[install] installed  {name} -> {dst}  (sha256 {sha}..)")
+                installed.append({"name": name, "path": str(dst), "sha256": ss.sha256_file(dst)})
         else:
             print(f"[install] DIFFERENT  {name}: installed copy is not the repo's file")
             print(_diff(dst, repo))
@@ -78,6 +92,20 @@ def run(check_only: bool) -> int:
                 problems.append(
                     f"installed {name} differs from the repo's. That file is what B and C "
                     f"run with; D1 does not replace it.")
+    if installed:
+        # the date of this install, for inventory.json (it shows that the copies
+        # equal the repository now, not what B and C ran with in July)
+        rec = rg.INSTALL_JSON
+        if rec.exists():
+            rec = rec.with_name(f"module_install_{time.strftime('%Y%m%d_%H%M%S')}.json")
+        rec.parent.mkdir(parents=True, exist_ok=True)
+        with open(rec, "x") as f:
+            json.dump({"date": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "host": platform.node(),
+                       "installed": [r["name"] for r in installed], "files": installed,
+                       "nnunet_trainer_dir": str(pkg),
+                       "nnunetv2_dir_mtime": pkg.parents[1].stat().st_mtime,
+                       "git_head": ss.git_head()}, f, indent=1)
+        print(f"[install] install record -> {rec}")
     if problems:
         raise ss.Stop("module check failed:\n" + "\n".join(f"      - {p}" for p in problems))
     print("[install] all five modules in nnunetv2 are the repo's files")

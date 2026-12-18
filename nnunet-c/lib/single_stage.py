@@ -53,7 +53,7 @@ REPO_ROOT = NNUNET_C.parent
 ENGINE_DIR = NNUNET_C / "engine"
 STAGING = NNUNET_C / "staging" / "_single_stage"
 INVENTORY_JSON = STAGING / "inventory.json"
-CHECKPOINT_CHECK_JSON = STAGING / "checkpoint_check.json"
+RUNS_DIR = STAGING / "runs"                     # one record per training / smoke run
 SMOKE_JSON = STAGING / "smoke_pass.json"
 
 # The paper's table (RUNBOOK.md section 7).
@@ -235,42 +235,26 @@ def paper_arms() -> Dict[str, str]:
     return out
 
 
-def run_names(fold, selection: str, chk: Optional[str], rule: str, paper_metrics_csv) -> Dict[str, object]:
-    """Every place one D1 test run (fold, selection, checkpoint) reads or writes.
+S_CHK = "checkpoint_final.pth"                 # decision 1: every stage-2 model, no selection
 
-    ``rule`` is B's checkpoint rule (the file name the one-case check named). A
-    checkpoint other than the rule is a sensitivity run: it is accepted for the
-    subset only and every output of it carries the checkpoint's name, so it can
-    never be mixed with the run the verdict uses.
-    """
+
+def run_names(fold, selection: str) -> Dict[str, object]:
+    """Every place one D1 test run (fold, selection) reads or writes. The
+    checkpoint is always checkpoint_final.pth. The paper-style table of D1 is not
+    here: it is the new CSV of lib.stage2_regen.table_names(with_single_stage=True)."""
     if selection not in SELECTIONS:
         raise Stop(f"selection must be one of {SELECTIONS}, not {selection!r}")
-    chk = chk or rule
-    if Path(chk).name != chk or not chk.endswith(".pth"):
-        raise Stop(f"CHK is a checkpoint file name inside D1's fold folder "
-                   f"(e.g. checkpoint_final.pth), not {chk!r}")
-    other = chk != rule
-    if other and selection != "subset":
-        raise Stop(f"CHK={chk} is not B's checkpoint rule ({rule}). Another checkpoint is "
-                   f"accepted for the subset only (sensitivity check, part F3).")
-    suffix = f"__{Path(chk).stem}" if other else ""
     root = s_prediction_root()
-    eval_dir = root / f"{selection}{suffix}"
-    beside = Path(paper_metrics_csv).parent
-    tag = f"fold{fold}_{selection}{suffix}"
+    eval_dir = root / selection
     return {
-        "S_CHK": chk,
-        "S_SENSITIVITY": "1" if other else "0",
+        "S_CHK": S_CHK,
         "S_INPUT_DIR": s_test_input_dir(selection) / "imagesTs",
         "S_MAP": s_test_input_dir(selection) / "test_cases_map.json",
-        "S_PRED_DIR": root / f"fold_{fold}{suffix}",
+        "S_PRED_DIR": root / f"fold_{fold}",
         "S_EVAL_DIR": eval_dir,
+        "S_RUN_RECORD": root / f"fold_{fold}" / f"provenance_{selection}.json",
         "S_ALIGNMENT_JSON": eval_dir / f"alignment_fold{fold}.json",
         "S_EVAL_CSV": eval_dir / f"eval_{S_CONTROL}_fold{fold}.csv",
-        "S_B_EVAL_CSV": eval_dir / f"eval_{B_CONTROL}_fold{fold}_recomputed.csv",
-        # beside the paper's metrics_long.csv, never into it
-        "S_INDEX_JSON": beside / f"mask_index_single_stage_{tag}.json",
-        "S_METRICS_CSV": beside / f"metrics_long_single_stage_{tag}.csv",
     }
 
 
@@ -310,15 +294,24 @@ def load_json(path):
         return json.load(f)
 
 
-def load_inventory(path=INVENTORY_JSON, require_pass: bool = True) -> Dict:
+def load_inventory(path=INVENTORY_JSON, require_pass: bool = True, comparison: bool = False) -> Dict:
+    """``status`` is the TRAINING gate (facts and A1 to A4). ``comparison`` also
+    asks for the part of the inventory a comparison rests on (A6: the paper's
+    table). A5 (B's old test predictions) is report only and gates nothing."""
     p = Path(path)
     if not p.is_file():
         raise Stop(f"no inventory at {p}. Run nnunet-c/diagnostics/single_stage_inventory.py "
                    f"first (RUNBOOK.md, 'Single-stage control (D1)').")
     inv = load_json(p)
+    if "comparison_status" not in inv:
+        raise Stop(f"inventory {p} was written before the training gate and the comparison gate "
+                   f"were separated. Move it away and run the inventory again.")
     if require_pass and inv.get("status") != "PASS":
         reasons = "\n".join(f"      - {r}" for r in inv.get("stop_reasons", [])) or "      (none listed)"
-        raise Stop(f"inventory {p} says {inv.get('status')!r}, not PASS:\n{reasons}")
+        raise Stop(f"inventory {p} says {inv.get('status')!r} for the training gate, not PASS:\n{reasons}")
+    if comparison and inv.get("comparison_status") != "PASS":
+        reasons = "\n".join(f"      - {r}" for r in inv.get("comparison_stop_reasons", [])) or "      (none listed)"
+        raise Stop(f"inventory {p} says {inv.get('comparison_status')!r} for the comparison gate:\n{reasons}")
     return inv
 
 
@@ -342,18 +335,6 @@ def check_pins(inv: Dict, whats=None) -> int:
                    + "\n".join(f"      - {b}" for b in bad)
                    + "\n      Move the inventory away and run it again.")
     return n
-
-
-def load_checkpoint_rule(path=CHECKPOINT_CHECK_JSON) -> Dict:
-    """The A5 result: which checkpoint file made B's stored test predictions."""
-    p = Path(path)
-    if not p.is_file():
-        raise Stop(f"no checkpoint check at {p}. Run nnunet-c/run_check_b_checkpoint.sh first.")
-    chk = load_json(p)
-    if chk.get("status") != "PASS" or not chk.get("checkpoint_rule"):
-        raise Stop(f"the one-case checkpoint check ({p}) did not name B's checkpoint rule: "
-                   f"{chk.get('status')!r} / {chk.get('reason', '')}")
-    return chk
 
 
 def load_smoke(path=SMOKE_JSON) -> Dict:
@@ -630,7 +611,7 @@ def import_eval_corrector():
 __all__ = [
     "B_CONTROL", "B_PLAN_NAME", "S_PLAN_NAME", "S_TRAINER", "S_TRAINER_FILE", "S_TAG",
     "S_CONTROL", "S_ARM", "RUNTIME_MODULES", "NNUNET_C", "REPO_ROOT", "ENGINE_DIR",
-    "STAGING", "INVENTORY_JSON", "CHECKPOINT_CHECK_JSON", "SMOKE_JSON",
+    "STAGING", "INVENTORY_JSON", "RUNS_DIR", "S_CHK", "SMOKE_JSON",
     "PAPER_DIR", "PAPER_MASK_INDEX", "PAPER_METRICS_CSV",
     "Stop", "refuse_overwrite", "sha256_file", "git_head", "plan_diff", "corrector_env", "need_env",
     "dataset_dirname", "model_dirname", "b_model_dir", "s_model_dir",
@@ -638,7 +619,7 @@ __all__ = [
     "s_test_input_dir", "s_prediction_root", "SELECTIONS", "SLICE_SPACING_DECIMALS",
     "ENDPOINT_SPACING_MM", "slice_spacing", "paper_arms", "run_names", "nnunet_trainer_dir",
     "parse_case_id", "case_id",
-    "load_json", "load_inventory", "check_pins", "load_checkpoint_rule", "load_smoke",
+    "load_json", "load_inventory", "check_pins", "load_smoke",
     "log_name_time", "naive_local_to_epoch", "parse_training_log", "merge_logs", "ema_summary",
     "import_evaluation", "import_eval_corrector", "nnunet_labels",
 ]

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Single-stage control (Task D1, part D2): test predictions.
 #
-# The nnUNetv2_predict call of B (run_corrector_predict.sh, step 4) with two
+# The nnUNetv2_predict call of B (run_corrector_predict.sh, step 4) with these
 # changes and nothing else:
 #     -tr / -p                    the single-stage trainer and its derived plan
 #     -prev_stage_predictions     not passed (there is no mask input)
-# Same as B: the checkpoint of B's checkpoint rule, nnUNet_compile=f, nnU-Net's
-# defaults for mirroring and step size (neither is set here, as in B's call),
-# --continue_prediction.
+#     -chk checkpoint_final.pth   as every stage-2 model (B and C are predicted
+#                                 again with it by run_regenerate_stage2.sh)
+# Same as B: nnUNet_compile=f, nnU-Net's defaults for mirroring and step size
+# (neither is set here, as in B's call), --continue_prediction.
 #
 # Inputs are LINKS to B's stored imagesTs files (no copy, no rebuilt image):
 #     nnunet-c/test_input/PHOTON_CT_CORR_S_single/<subset|all>/imagesTs
@@ -18,22 +19,21 @@
 #           above 3 mm: one volume per subject
 #   all     the (case, step) pairs of arm "Cascade UNet" in the paper's mask_index.json
 #
-# CHK=<checkpoint file> other than B's checkpoint rule: accepted for the subset
-# only (sensitivity check, part F3) and written into a folder of its own
-# (fold_<fold>__<checkpoint name>).
-#
-# Which checkpoint made a prediction folder is recorded in it BEFORE predicting
+# It refuses to run when an installed runtime module, corrector_resampling.py or
+# the single-stage trainer differs from the repository's, and installs nothing.
+# Their SHA-256, the host, the GPU and the nnunetv2 / torch versions are written
+# to provenance_<selection>.json in the prediction folder. Which checkpoint made
+# the folder is recorded in it BEFORE predicting
 # (diagnostics/fov_prediction_provenance.py); --continue_prediction is refused
 # when the folder was started with another checkpoint, trainer or plan.
 #
 # Usage (GPU box; choose the GPU after nvidia-smi):
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh 0 subset
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh 0 all
-#   CUDA_VISIBLE_DEVICES=<gpu> CHK=checkpoint_final.pth bash nnunet-c/run_predict_single_stage.sh 0 subset
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-USAGE="usage: [CHK=<checkpoint file>] run_predict_single_stage.sh <fold> <subset|all>"
+USAGE="usage: CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh <fold> <subset|all>"
 FOLD="${1:?$USAGE}"
 SELECTION="${2:?$USAGE}"
 
@@ -45,25 +45,29 @@ export nnUNet_compile=f
 
 stop() { echo "" >&2; echo "STOP: $*" >&2; exit 2; }
 
-# Gates: inventory PASS and unchanged, B's checkpoint rule named, derived plan intact.
-S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require checkpoint --require plan \
-            --fold "$FOLD" --selection "$SELECTION" ${CHK:+--chk "$CHK"})" || exit 1
+# Gates: inventory training gate and its files unchanged, environment check,
+# installed modules are the repository's (recorded), derived plan intact.
+RUN_RECORD="$HERE/predictions/PHOTON_CT_CORR_S_single/fold_$FOLD/provenance_$SELECTION.json"
+[[ -e "$RUN_RECORD" ]] && stop "$RUN_RECORD exists: '$SELECTION' was predicted before (or stopped half-way).
+      Nothing is overwritten; move that file away yourself to run this selection again."
+S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require env --require modules --require plan \
+            --fold "$FOLD" --selection "$SELECTION" --record "$RUN_RECORD" \
+            --what "test predictions of the single-stage control, fold $FOLD, $SELECTION, checkpoint_final.pth")" || exit 1
 eval "$S_ENV"
+[[ "$S_RUN_RECORD" == "$RUN_RECORD" ]] || stop "the run record is not where lib/single_stage.py names it"
 
 FOLD_DIR="$S_MODEL_DIR/fold_$FOLD"
 CKPT_PATH="$FOLD_DIR/$S_CHK"
-[[ -f "$FOLD_DIR/checkpoint_final.pth" ]] || stop "D1's training has not finished: no $FOLD_DIR/checkpoint_final.pth"
-[[ -f "$CKPT_PATH" ]] || stop "no such checkpoint: $CKPT_PATH"
+if [[ ! -f "$CKPT_PATH" ]]; then
+    rm -f "$RUN_RECORD"      # written a moment ago by this call; nothing was predicted
+    stop "D1's training has not finished: no $CKPT_PATH"
+fi
 
 echo "================================================================"
-echo "[predict-S] fold=$FOLD selection=$SELECTION checkpoint=$S_CHK (B's checkpoint rule: $B_CHECKPOINT_RULE)"
-[[ "$S_SENSITIVITY" == "1" ]] && echo "[predict-S] SENSITIVITY run: not B's checkpoint rule; the verdict never uses it"
-echo "[predict-S] nnUNet_compile=$nnUNet_compile  CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
+echo "[predict-S] fold=$FOLD selection=$SELECTION checkpoint=$S_CHK"
+echo "[predict-S] host $(hostname)  nnUNet_compile=$nnUNet_compile  CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
+echo "[predict-S] run record (modules, versions): $RUN_RECORD"
 echo "================================================================"
-
-# The trainer class must be importable by nnunetv2 (-tr). Verify-or-install; a
-# different installed copy is a STOP, never overwritten.
-python3 "$HERE/scripts/install_single_stage_modules.py"
 
 # Input folder: links to B's stored imagesTs files + B's map restricted to the pairs.
 python3 "$HERE/scripts/select_single_stage_cases.py" --selection "$SELECTION"
@@ -98,9 +102,6 @@ python3 "$HERE/scripts/select_single_stage_cases.py" --selection "$SELECTION" \
     --count-predictions "$S_PRED_DIR"
 
 echo "[predict-S] done: $S_PRED_DIR"
-echo "[predict-S] next: the alignment check, before any metric is read:"
-if [[ "$S_SENSITIVITY" == "1" ]]; then
-    echo "            python3 nnunet-c/diagnostics/check_single_stage_alignment.py --fold $FOLD --selection $SELECTION --chk $S_CHK"
-else
-    echo "            python3 nnunet-c/diagnostics/check_single_stage_alignment.py --fold $FOLD --selection $SELECTION"
-fi
+echo "[predict-S] next: the alignment check, before any metric is read (it waits for B's new"
+echo "            predictions of '$SELECTION': bash nnunet-c/run_regenerate_stage2.sh B $FOLD $SELECTION):"
+echo "            python3 nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold $FOLD --selection $SELECTION"

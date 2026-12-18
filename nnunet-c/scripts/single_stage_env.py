@@ -1,31 +1,44 @@
 #!/usr/bin/env python3
 """Shell variables and gates for the single-stage (D1) launchers.
 
-    S_ENV="$(python3 nnunet-c/scripts/single_stage_env.py --require checkpoint)" || exit 1
+    S_ENV="$(python3 nnunet-c/scripts/single_stage_env.py --require plan)" || exit 1
     eval "$S_ENV"
 
 Nothing is restated here:
   * B's identities (dataset, configuration, trainer, the Dataset835 checkpoint)
     come from ``scripts/corrector_env.py --control B``;
   * what B's run recorded (fold, epochs, LR, strata, stratified batching, the
-    prior-augmentation knobs) comes from B's debug.json through the inventory;
-  * B's checkpoint rule comes from the one-case check.
+    prior-augmentation knobs) comes from B's debug.json through the inventory.
+
+Every D1 model is evaluated with checkpoint_final.pth; there is no checkpoint
+rule and no sensitivity run.
 
 Gates (``--require``, repeatable; ``inventory`` always applies):
-    inventory   inventory.json says PASS; the identities are still the ones it was
-                written for; every file it looked at is still the same file
-    checkpoint  the one-case check named B's checkpoint rule, for this inventory
+    inventory   the TRAINING gate of inventory.json says PASS (facts, A1 to A4);
+                the identities are still the ones it was written for; every file
+                it looked at is still the same file
+    env         the environment check (B0) passed
+    modules     the installed runtime modules, corrector_resampling.py and the
+                single-stage trainer are the repository's (nothing is installed
+                here); with ``--record <file>`` their SHA-256, the host, the GPU
+                and the nnunetv2 / torch versions are written to that new file
     plan        the derived plan exists and is exactly the derivation of B's plan
     smoke       the smoke test passed for this inventory, this derived plan, this
                 trainer file and this Dataset835 checkpoint
+    comparison  the comparison gate: the inventory's part on the paper's table
+                (A6) passed, and B's NEW predictions of this fold and selection
+                are complete (provenance.json, checkpoint_final.pth as it is now)
+
+The training gate is inventory + env + modules + plan + smoke. Every step that
+compares D1 with B asks for ``comparison`` too.
 
 ``--export-training-env`` adds ``export CORRECTOR_...=`` lines: the values B's
 debug.json records, as the environment variables B's trainer classes read.
 
 ``--fold F`` must be the fold B was trained on. With ``--selection subset|all``
-(and optionally ``--chk <checkpoint file>``) the places of that test run are
-printed too (S_PRED_DIR, S_MAP, S_EVAL_CSV, ...; see ``lib.single_stage.run_names``);
-this needs the ``checkpoint`` gate, because the names depend on B's checkpoint rule.
+the places of that test run are printed too (S_PRED_DIR, S_MAP, S_EVAL_CSV, ...,
+``lib.single_stage.run_names``) and those of B's new predictions of the same
+selection (B_NEW_PRED_DIR, B_NEW_EVAL_CSV).
 
 A failed gate prints STOP on stderr and exits 2 (the launcher then stops).
 
@@ -42,8 +55,9 @@ from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib import single_stage as ss  # noqa: E402
+from lib import stage2_regen as rg  # noqa: E402
 
-GATES = ("inventory", "checkpoint", "plan", "smoke")
+GATES = ("inventory", "env", "modules", "plan", "smoke", "comparison")
 IDENTITY_KEYS = ("CTRL_DATASET_ID", "CTRL_DATASET_NAME", "CONFIGURATION",
                  "CORRECTOR_TRAINER", "REF_CKPT")
 
@@ -100,12 +114,65 @@ def check_identity(inv: Dict, env: Dict[str, str]) -> None:
                       + "\n".join(f"      - {b}" for b in bad))
 
 
-def gate_checkpoint(inv_path: Path) -> Dict:
-    chk = ss.load_checkpoint_rule()
-    if chk.get("inventory_sha256") != ss.sha256_file(inv_path):
-        raise ss.Stop(f"{ss.CHECKPOINT_CHECK_JSON} was made for another inventory. Move it away "
-                      f"and run nnunet-c/run_check_b_checkpoint.sh again.")
-    return chk
+def gate_env() -> Dict:
+    if not rg.ENV_CHECK_JSON.is_file():
+        raise ss.Stop(f"no environment check at {rg.ENV_CHECK_JSON}. "
+                      f"Run nnunet-c/run_check_env_reproduces.sh first.")
+    ec = ss.load_json(rg.ENV_CHECK_JSON)
+    if ec.get("status") != "PASS":
+        raise ss.Stop(f"the environment check ({rg.ENV_CHECK_JSON}) did not pass: {ec.get('text')}")
+    return ec
+
+
+def gate_modules(plan_path: Path, env: Dict[str, str], record: Optional[str], what: str) -> List[Dict]:
+    """Refuse unless the installed modules are the repository's; record their SHA-256."""
+    import json
+    import time
+    plan = ss.load_json(plan_path)
+    with _stdout_to_stderr():
+        rows = rg.check_modules(plan, env["CONFIGURATION"], with_single_stage_trainer=True)
+    if record:
+        rec = ss.refuse_overwrite(record)
+        rec.parent.mkdir(parents=True, exist_ok=True)
+        with open(rec, "x") as f:
+            json.dump({"what": what, "modules": rows, "versions": rg.runtime_versions(),
+                       "git": {"commit": ss.git_head()}, "plan": str(plan_path),
+                       "plan_sha256": ss.sha256_file(plan_path),
+                       "created": time.strftime("%Y-%m-%d %H:%M:%S %Z")}, f, indent=1)
+        print(f"[single-stage] modules, host, GPU and versions recorded: {rec}", file=sys.stderr)
+    return rows
+
+
+class _stdout_to_stderr:
+    def __enter__(self):
+        self._o, sys.stdout = sys.stdout, sys.stderr
+
+    def __exit__(self, *a):
+        sys.stdout = self._o
+
+
+def gate_comparison(inv_path: Path, env: Dict[str, str], fold, selection: str, mask_index) -> Dict:
+    """B's new predictions of this selection are there, complete, and made by
+    checkpoint_final.pth as it is now (scripts/regenerate_stage2.py: one copy)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import regenerate_stage2 as rs
+    ss.load_inventory(inv_path, comparison=True)
+    names = rg.run_names(ss.B_CONTROL, env, fold, selection)
+    prov_p = Path(names["R_PROVENANCE"])
+    if not prov_p.is_file():
+        raise ss.Stop(f"B has no new predictions for '{selection}' yet ({prov_p}). Every comparison "
+                      f"waits for them:  bash nnunet-c/run_regenerate_stage2.sh B {fold} {selection}")
+    cids = [p["case_id"] for p in rs.sel.select_pairs(
+        rg.stage2_pairs(ss.load_json(mask_index), ss.B_CONTROL, env, fold), selection)]
+    ckpt = Path(names["R_FOLD_DIR"]) / rg.FINAL_CHK
+    bad = rs.verify_provenance(ss.load_json(prov_p), Path(names["R_PRED_DIR"]), cids,
+                               ckpt.stat().st_mtime if ckpt.is_file() else None,
+                               ss.sha256_file(ckpt) if ckpt.is_file() else "missing",
+                               rs.pred_mtimes(Path(names["R_PRED_DIR"])))
+    if bad:
+        raise ss.Stop(f"B's new predictions ({names['R_PRED_DIR']}) must not be read:\n"
+                      + "\n".join(f"      - {b}" for b in bad))
+    return names
 
 
 def gate_plan(inv: Dict, env: Dict[str, str]) -> Path:
@@ -141,7 +208,7 @@ def gate_smoke(inv_path: Path, plan_path: Path, env: Dict[str, str]) -> Dict:
     return sm
 
 
-def build_lines(inv: Dict, env: Dict[str, str], chk: Optional[Dict]) -> Dict[str, object]:
+def build_lines(inv: Dict, env: Dict[str, str]) -> Dict[str, object]:
     b = inv["b_run"]
     t = inv["test_inputs"]
     lines: Dict[str, object] = {
@@ -159,7 +226,7 @@ def build_lines(inv: Dict, env: Dict[str, str], chk: Optional[Dict]) -> Dict[str
         "B_FOLD": b["fold"],
         "B_MODEL_DIR": b["model_dir"], "B_FOLD_DIR": b["fold_dir"],
         "B_IMAGES_TS": t["images_ts"], "B_PREVSEG_TS": t["prevseg_ts"],
-        "B_MAP": t["map"], "B_PRED_DIR": t["b_pred_dir"],
+        "B_MAP": t["map"], "B_OLD_PRED_DIR": t["b_pred_dir"],
         "PREPROCESSED_DIR": inv["data"]["preprocessed_dataset_dir"],
         "PAPER_MASK_INDEX": inv["paper"]["mask_index"],
         "PAPER_METRICS_CSV": inv["paper"]["metrics_csv"],
@@ -172,8 +239,6 @@ def build_lines(inv: Dict, env: Dict[str, str], chk: Optional[Dict]) -> Dict[str
     }
     for k, v in recorded_training_env(b).items():
         lines["B_" + k] = v            # B_CORRECTOR_EPOCHS, B_CORRECTOR_LR, ...
-    if chk is not None:
-        lines["B_CHECKPOINT_RULE"] = chk["checkpoint_rule"]
     return lines
 
 
@@ -184,32 +249,38 @@ def run(args) -> int:
     env = ss.corrector_env(ss.B_CONTROL, args.config)
     check_identity(inv, env)
     n = ss.check_pins(inv)
-    print(f"[single-stage] inventory PASS ({inv.get('created')}); {n} recorded files unchanged",
-          file=sys.stderr)
+    print(f"[single-stage] inventory: training gate PASS ({inv.get('created')}); {n} recorded files "
+          f"unchanged", file=sys.stderr)
     for d in yaml_differences(inv["b_run"], env):
         print(f"[single-stage] NOTE: {d}", file=sys.stderr)
-    chk = gate_checkpoint(inv_path) if "checkpoint" in require else None
-    if chk is not None:
-        print(f"[single-stage] B's checkpoint rule: {chk['checkpoint_rule']} "
-              f"({chk.get('reason', '')})", file=sys.stderr)
-    plan_path = gate_plan(inv, env) if ("plan" in require or "smoke" in require) else None
+    if "env" in require:
+        ec = gate_env()
+        print(f"[single-stage] environment check PASS ({ec.get('created')}; {ec.get('text')})", file=sys.stderr)
+    plan_path = gate_plan(inv, env) if (require & {"plan", "smoke", "modules"}) else None
     if plan_path is not None:
         print(f"[single-stage] derived plan verified: {plan_path}", file=sys.stderr)
+    if "modules" in require:
+        gate_modules(plan_path, env, args.record, args.what or "")
+    elif args.record:
+        raise ss.Stop("--record needs --require modules")
     if "smoke" in require:
         sm = gate_smoke(inv_path, plan_path, env)
         print(f"[single-stage] smoke test PASS ({sm.get('created')})", file=sys.stderr)
-    lines = build_lines(inv, env, chk)
+    lines = build_lines(inv, env)
     if args.fold is not None and str(args.fold) != str(inv["b_run"]["fold"]):
         raise ss.Stop(f"fold {args.fold} is not the fold B was trained on "
                       f"({inv['b_run']['fold']}). D1 uses B's fold and B's split.")
+    fold = args.fold if args.fold is not None else inv["b_run"]["fold"]
     if args.selection:
-        if chk is None:
-            raise ss.Stop("--selection needs --require checkpoint (B's checkpoint rule names the run)")
-        fold = args.fold if args.fold is not None else inv["b_run"]["fold"]
-        lines.update(ss.run_names(fold, args.selection, args.chk, chk["checkpoint_rule"],
-                                  inv["paper"]["metrics_csv"]))
-    elif args.chk:
-        raise ss.Stop("--chk needs --selection")
+        lines.update(ss.run_names(fold, args.selection))
+        b_new = rg.run_names(ss.B_CONTROL, env, fold, args.selection)
+        lines.update({"B_NEW_PRED_DIR": b_new["R_PRED_DIR"], "B_NEW_EVAL_CSV": b_new["R_EVAL_CSV"]})
+    if "comparison" in require:
+        if not args.selection:
+            raise ss.Stop("--require comparison needs --selection")
+        b_new = gate_comparison(inv_path, env, fold, args.selection, inv["paper"]["mask_index"])
+        print(f"[single-stage] comparison gate PASS: B's new predictions of '{args.selection}' are "
+              f"complete ({b_new['R_PRED_DIR']})", file=sys.stderr)
     for k, v in lines.items():
         print(f"{k}={shlex.quote(str(v))}")
     if args.export_training_env:
@@ -275,31 +346,46 @@ def _selftest() -> int:
         except SystemExit:
             pass
     print("  ok    a file the inventory looked at that changed or vanished stops the launcher")
-    # test-run names: the rule checkpoint and a sensitivity checkpoint never share a file
-    best, final = "checkpoint_best.pth", "checkpoint_final.pth"
-    a = ss.run_names(0, "subset", None, best, "/p/eval/metrics_long.csv")
-    b2 = ss.run_names(0, "all", best, best, "/p/eval/metrics_long.csv")
-    c = ss.run_names(0, "subset", final, best, "/p/eval/metrics_long.csv")
-    assert a["S_CHK"] == best and a["S_SENSITIVITY"] == "0" and c["S_SENSITIVITY"] == "1"
+    # test-run names
+    a = ss.run_names(0, "subset")
+    b2 = ss.run_names(0, "all")
+    assert a["S_CHK"] == b2["S_CHK"] == "checkpoint_final.pth"
     assert a["S_PRED_DIR"] == b2["S_PRED_DIR"] and a["S_PRED_DIR"].name == "fold_0"
-    assert c["S_PRED_DIR"].name == "fold_0__checkpoint_final"
     assert a["S_EVAL_CSV"].name == "eval_S_fold0.csv"
-    shared = ("S_PRED_DIR", "S_EVAL_DIR", "S_ALIGNMENT_JSON", "S_EVAL_CSV", "S_B_EVAL_CSV",
-              "S_INDEX_JSON", "S_METRICS_CSV")
-    assert all(a[k] != c[k] for k in shared), "a sensitivity run shares an output with the rule run"
-    assert all(a[k] != b2[k] for k in shared if k != "S_PRED_DIR"), "subset and all share an output"
-    for k in ("S_INDEX_JSON", "S_METRICS_CSV"):
-        for r in (a, b2, c):
-            assert str(r[k].parent) == "/p/eval" and r[k].name != "metrics_long.csv" \
-                and r[k].name != "mask_index.json"
-    for bad in (("all", final), ("subset", "../x.pth"), ("subset", "checkpoint_final")):
+    assert all(a[k] != b2[k] for k in a if k not in ("S_PRED_DIR", "S_CHK")), "subset and all share an output"
+    try:
+        ss.run_names(0, "some")
+        raise AssertionError("accepted an unknown selection")
+    except SystemExit:
+        pass
+    print("  ok    test-run names: always checkpoint_final.pth; subset and all share only the "
+          "prediction folder")
+    # the two gates of the inventory are separate
+    import json
+    with tempfile.TemporaryDirectory() as dd:
+        f = Path(dd) / "inventory.json"
+        f.write_text(json.dumps({"status": "PASS", "comparison_status": "STOP",
+                                 "comparison_stop_reasons": ["A6: x"]}))
+        assert ss.load_inventory(f)["status"] == "PASS"
         try:
-            ss.run_names(0, bad[0], bad[1], best, "/p/eval/metrics_long.csv")
-            raise AssertionError(f"accepted {bad}")
+            ss.load_inventory(f, comparison=True)
+            raise AssertionError("comparison gate ignored")
         except SystemExit:
             pass
-    print("  ok    test-run names: subset and all share only the prediction folder; another "
-          "checkpoint gets its own folder and files, and is refused for 'all'")
+        f.write_text(json.dumps({"status": "STOP", "stop_reasons": ["A2: y"], "comparison_status": "PASS"}))
+        try:
+            ss.load_inventory(f)
+            raise AssertionError("training gate ignored")
+        except SystemExit:
+            pass
+        f.write_text(json.dumps({"status": "PASS"}))
+        try:
+            ss.load_inventory(f)
+            raise AssertionError("an inventory of the old kind was accepted")
+        except SystemExit:
+            pass
+    print("  ok    inventory: the training gate (A1 to A4) and the comparison gate (A6) are read "
+          "separately; an inventory written before they were separated is refused")
     print("SINGLE-STAGE ENV SELF-TEST PASSED")
     return 0
 
@@ -316,9 +402,9 @@ def main() -> int:
     ap.add_argument("--fold", default=None, help="must be B's fold")
     ap.add_argument("--selection", choices=ss.SELECTIONS, default=None,
                     help="also print the places of this test run")
-    ap.add_argument("--chk", default=None,
-                    help="checkpoint file name for the test run (default: B's checkpoint rule; "
-                         "another one is accepted for the subset only)")
+    ap.add_argument("--record", default=None,
+                    help="with --require modules: new JSON file for the module SHA-256, host, GPU and versions")
+    ap.add_argument("--what", default=None, help="with --record: what is about to run")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:

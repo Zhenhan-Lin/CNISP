@@ -27,7 +27,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # Gates: inventory PASS (and its files unchanged), derived plan in place and exact.
 # Also exports CORRECTOR_EPOCHS / _LR / _STRATA / _STRATIFIED (and the prior-aug
 # knobs) with the values B's debug.json records.
-S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require plan --export-training-env)" || exit 1
+# Gates: the inventory's training gate, the environment check (B0), the installed
+# modules are the repository's (nothing is installed here; their SHA-256, host,
+# GPU and versions are recorded), the derived plan is exact.
+S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require env --require modules --require plan \
+    --export-training-env \
+    --record "$HERE/staging/_single_stage/runs/smoke_$(date +%Y%m%d_%H%M%S).json" \
+    --what "smoke test of the single-stage control")" || exit 1
 eval "$S_ENV"
 
 if [[ -e "$S_STAGING/smoke_pass.json" ]]; then
@@ -35,9 +41,6 @@ if [[ -e "$S_STAGING/smoke_pass.json" ]]; then
     echo "        the smoke test already passed; move the file away yourself to run it again." >&2
     exit 2
 fi
-
-# B's four runtime modules are verified (never replaced); the new trainer is added.
-python3 "$HERE/scripts/install_single_stage_modules.py"
 
 REAL_RESULTS="$nnUNet_results"
 SCRATCH="$(mktemp -d "$S_STAGING/smoke_XXXXXX")"

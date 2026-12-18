@@ -176,27 +176,32 @@ Key comparison outputs (repo-level `comparison/`):
 
 ---
 
-## Single-stage control (D1): U-CRC without the mask input
+## Single-stage control (D1) and regenerated stage-2 predictions
 
-One nnU-Net from the degraded CT to the reference segmentation; everything else is
-arm B's. Every command for the GPU box, in order and with what to look at in its
-output: **`RUNBOOK.md` section 9**.
+D1: one nnU-Net from the degraded CT to the reference segmentation; everything else
+is arm B's. Regeneration: B ("Cascade UNet") and C ("Proposed") predicted again with
+`checkpoint_final.pth`, and a new table beside the paper's. What each is:
+**`RUNBOOK.md` sections 9 and 10**. Every command for the GPU box, in order and with
+what to look at in its output: **`RUNBOOK.md` section 11**.
 
-The pure-logic checks run anywhere (numpy, nibabel, pandas, scipy; no GPU, no nnunetv2,
-no torch). One exception: `check_b_checkpoint.py --self-test` also needs PyYAML,
-because the Dice rule it uses is the single copy in `diagnostics/eval_corrector.py`,
-which imports `lib/config.py`.
+The pure-logic checks run anywhere (numpy, nibabel, pandas, scipy; no GPU, no
+nnunetv2, no torch):
 ```bash
 python3 nnunet-c/diagnostics/single_stage_inventory.py --self-test
-python3 nnunet-c/diagnostics/check_b_checkpoint.py --self-test
 python3 nnunet-c/scripts/build_single_stage_plan.py --self-test
 python3 nnunet-c/scripts/single_stage_env.py --self-test
 python3 nnunet-c/diagnostics/smoke_single_stage.py --self-test
 python3 nnunet-c/scripts/select_single_stage_cases.py --self-test
-python3 nnunet-c/diagnostics/check_single_stage_alignment.py --self-test
 python3 nnunet-c/diagnostics/single_stage_readout.py --self-test
-python3 nnunet-c/scripts/build_single_stage_index.py --self-test
+python3 nnunet-c/diagnostics/stage2_checks.py --self-test
+python3 nnunet-c/diagnostics/check_env_reproduces.py --self-test
+python3 nnunet-c/diagnostics/check_stored_prediction.py --self-test
+python3 nnunet-c/scripts/regenerate_stage2.py --self-test
+python3 nnunet-c/diagnostics/check_single_stage_alignment.py --self-test
+python3 nnunet-c/diagnostics/check_stage2_alignment.py --self-test
+python3 nnunet-c/scripts/build_regenerated_index.py --self-test
 python3 simulation/evaluation/single_stage_summary.py --self-test
+python3 simulation/evaluation/regenerated_summary.py --self-test
 ```
 
 ---

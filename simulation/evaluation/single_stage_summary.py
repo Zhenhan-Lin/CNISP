@@ -2,10 +2,12 @@
 """Driver: two-stage (U-CRC, arm "Cascade UNet") against the single-stage control
 arm (Task D1, part H). It prints; it writes nothing.
 
-Reads
-    --paper-csv         the paper's metrics_long.csv: arms "nnUNet" and "Cascade UNet"
-    --single-stage-csv  the NEW csv written beside it by nnunet-c/run_eval_single_stage.sh:
-                        one arm, "Single-stage"
+Reads ONE table: the new CSV of the regenerated comparison
+(metrics_long_regenerated_fold<f>_<selection>_with_single_stage.csv, written
+beside the paper's metrics_long.csv by nnunet-c/run_build_regenerated_table.sh).
+It holds "nnUNet" (unchanged), "Cascade UNet" (B predicted again with
+checkpoint_final.pth) and "Single-stage" (D1, checkpoint_final.pth). The
+paper's metrics_long.csv is not read here.
 
 Definitions (fixed before any single-stage test number existed)
     unit           the test subject (= case; one scan each, asserted)
@@ -22,8 +24,9 @@ Primary endpoint (H2)
     resamples of subjects, seed 20261217), two-sided Wilcoxon signed-rank test,
     number of subjects above zero.
 
-Verdict (H3), margin 0.01, printed only when all pairs of both arms are present
-(before that: INTERIM with the count, no verdict)
+Verdict (H3), margin 0.01, printed only when all 115 pairs of the new
+"Cascade UNet" and of "Single-stage" are present (before that: INTERIM with the
+count, no verdict)
     EQUIVALENT           the whole interval inside (-0.01, +0.01)
     TWO-STAGE BETTER     mean >= +0.01 and the interval above 0
     SINGLE-STAGE BETTER  mean <= -0.01 and the interval below 0
@@ -37,17 +40,10 @@ reaches; the per-subject slope of macro Dice against slice spacing; ASSD and
 HD95; signed volume error per structure; volume CoV across a subject's steps
 (simulation/evaluation/aggregate.py) per structure.
 
-A run with another checkpoint than B's checkpoint rule (part F3) never gets a
-verdict; it is printed beside the run with B's checkpoint rule on the pairs
-both have.
-
 Usage:
     python simulation/evaluation/single_stage_summary.py --fold 0 --selection subset
     python simulation/evaluation/single_stage_summary.py --fold 0 --selection all
-    python simulation/evaluation/single_stage_summary.py --fold 0 --selection subset --chk checkpoint_final.pth
-    python simulation/evaluation/single_stage_summary.py \\
-        --paper-csv comparison/viz/evaluation__thick/metrics_long.csv \\
-        --single-stage-csv comparison/viz/evaluation__thick/metrics_long_single_stage_fold0_all.csv
+    python simulation/evaluation/single_stage_summary.py --table <the new csv>
     python simulation/evaluation/single_stage_summary.py --self-test
 """
 
@@ -71,13 +67,13 @@ MARGIN = 0.01
 N_BOOT = 10_000
 SEED = 20261217
 EXPECT_SUBJECTS = 25
+EXPECT_PAIRS = 115                            # the verdict waits for all of them, in both arms
 ENDPOINT_MM = ss.ENDPOINT_SPACING_MM          # "slice spacing above 3 mm"
 UPPER_MM = 5.0                                # the descriptive "3-5 mm" stratum
 
 COLUMNS = ("case", "arm", "step", "mode", "eff_res", "structure", "dice",
            "vol_pred", "vol_gt", "assd", "hd95", "signed_pct")
 _SUBJECT_DATE = re.compile(r"^(?P<subject>.+)_(?P<date>\d{8})$")
-_SENSITIVITY_NAME = re.compile(r"__checkpoint_[A-Za-z0-9_]+$")
 
 VERDICTS = ("EQUIVALENT", "TWO-STAGE BETTER", "SINGLE-STAGE BETTER", "INCONCLUSIVE")
 
@@ -192,40 +188,32 @@ def assert_one_scan_each(cases: Sequence[str], expect: Optional[int]) -> str:
     return f"{len(by)} subjects, one scan each ({how})"
 
 
-def load_tables(paper_csv, single_csv, mode: Optional[str]):
+def load_tables(table_csv, mode: Optional[str]):
     """-> (long table of the three arms, arm names, mode). Checks what must hold."""
     import pandas as pd
     arms = ss.paper_arms()
     first, cascade = arms["ARM_NNUNET"], arms["ARM_CASCADE"]
-    paper = pd.read_csv(str(paper_csv), dtype={"case": str})
-    single = pd.read_csv(str(single_csv), dtype={"case": str})
-    for name, df in (("--paper-csv", paper), ("--single-stage-csv", single)):
-        missing = [c for c in COLUMNS if c not in df.columns]
-        if missing:
-            raise ss.Stop(f"{name} has no column(s) {missing}")
-    s_arms = sorted(single["arm"].astype(str).unique())
-    if len(s_arms) != 1:
-        raise ss.Stop(f"--single-stage-csv must hold exactly one arm, it holds {s_arms}")
-    s_arm = s_arms[0]
-    paper_arms = set(paper["arm"].astype(str).unique())
-    if s_arm in paper_arms:
-        raise ss.Stop(f"the paper's csv already holds arm {s_arm!r}: it must never be written into")
-    if s_arm != ss.S_ARM:
-        raise ss.Stop(f"--single-stage-csv holds arm {s_arm!r}, not {ss.S_ARM!r}")
-    for a in (first, cascade):
-        if a not in paper_arms:
-            raise ss.Stop(f"the paper's csv has no arm {a!r} (it has {sorted(paper_arms)})")
-    df = pd.concat([paper[paper["arm"].isin([first, cascade])], single], ignore_index=True)
+    table = pd.read_csv(str(table_csv), dtype={"case": str})
+    missing = [c for c in COLUMNS if c not in table.columns]
+    if missing:
+        raise ss.Stop(f"{table_csv} has no column(s) {missing}")
+    have = set(table["arm"].astype(str).unique())
+    for a in (first, cascade, ss.S_ARM):
+        if a not in have:
+            raise ss.Stop(f"{table_csv} has no arm {a!r} (it has {sorted(have)}). Part H reads the new "
+                          f"table that holds the regenerated {cascade!r} and {ss.S_ARM!r}, not the "
+                          f"paper's metrics_long.csv.")
+    df = table[table["arm"].isin([first, cascade, ss.S_ARM])].reset_index(drop=True)
     df = df.assign(case=df["case"].astype(str), step=df["step"].astype(int), arm=df["arm"].astype(str))
     modes = sorted(df["mode"].astype(str).unique())
     if mode is None:
         if len(modes) != 1:
-            raise ss.Stop(f"the tables hold modes {modes}: name one with --mode")
+            raise ss.Stop(f"the table holds modes {modes}: name one with --mode")
         mode = modes[0]
     df = df[df["mode"].astype(str) == mode].reset_index(drop=True)
     if df.duplicated(["case", "arm", "step", "structure"]).any():
         raise ss.Stop("a (case, arm, step, structure) row appears twice")
-    return df, {"first": first, "cascade": cascade, "single": s_arm}, mode
+    return df, {"first": first, "cascade": cascade, "single": ss.S_ARM}, mode
 
 
 def structures_of(df) -> List[str]:
@@ -303,8 +291,8 @@ HEAD = (f"  {'':<24}{'pairs':>5}{'subj':>5}  {'mean':>7}  {'median':>7}  {'95% b
 
 
 # ── the report ───────────────────────────────────────────────────────
-def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int], sensitivity: bool,
-           out=print) -> Dict:
+def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int],
+           expect_pairs: Optional[int] = EXPECT_PAIRS, out=print) -> Dict:
     """Prints the comparison. Returns what the self-test checks."""
     structures = structures_of(df)
     N, B, S = arm["first"], arm["cascade"], arm["single"]
@@ -323,7 +311,7 @@ def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int], s
     subj_b_above = {c for (c, _), v in b_sp.items() if v > ENDPOINT_MM}
 
     out("=" * 100)
-    out(f"Two-stage ({B!r}) against the single-stage control ({S!r})" + ("   [SENSITIVITY RUN]" if sensitivity else ""))
+    out(f"Two-stage ({B!r}) against the single-stage control ({S!r}); both with checkpoint_final.pth")
     out(f"  unit: the test subject (= case): {unit}")
     out(f"  observation: one (case, step), mode {mode!r}; macro Dice: unweighted mean of {', '.join(structures)}")
     out(f"  slice spacing: eff_res rounded to {ss.SLICE_SPACING_DECIMALS} decimals")
@@ -346,15 +334,16 @@ def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int], s
             f"{S!r} {mb.loc[d.index].mean():.4f}")
 
     # ── H3 ────────────────────────────────────────────────────────────
-    complete = pairs[S] == pairs[B]
+    b_complete = expect_pairs is None or len(pairs[B]) == expect_pairs
+    complete = pairs[S] == pairs[B] and b_complete
     all_subjects = st["n"] == n_subjects and set(d.index) == subj_b_above and len(subj_b_above) == n_subjects
     out("-" * 100)
     result = {"primary": st, "n_pairs_primary": n_pairs, "complete": complete, "verdict": None,
               "interim": None, "pairs": {a: len(p) for a, p in pairs.items()}}
-    if sensitivity:
-        result["interim"] = "sensitivity"
-        out(f"H3  NO VERDICT: this is a sensitivity run (another checkpoint than B's checkpoint rule). "
-            f"{len(pairs[S])} of {len(pairs[B])} pairs.")
+    if not b_complete:
+        result["interim"] = f"{B}: {len(pairs[B])} of {expect_pairs}"
+        out(f"H3  INTERIM: the new {B!r} has {len(pairs[B])} of its {expect_pairs} (case, step) pairs, "
+            f"{S!r} has {len(pairs[S])}. The verdict waits for all {expect_pairs} of both. No verdict.")
     elif not complete:
         result["interim"] = f"{len(pairs[S])} of {len(pairs[B])}"
         n_above_s = int((sp_bs > ENDPOINT_MM).sum())
@@ -486,77 +475,28 @@ def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int], s
     return result
 
 
-def beside(df_rule, df_other, arm: Dict[str, str], out=print) -> Dict:
-    """F3: the run with another checkpoint BESIDE the run with B's checkpoint
-    rule, on the (case, step) pairs both D1 runs have. Described, no verdict."""
-    import pandas as pd
-    structures = structures_of(df_rule)
-    B, S = arm["cascade"], arm["single"]
-    S2 = S + " [other checkpoint]"
-    other = df_other[df_other["arm"] == S].assign(arm=S2)
-    both = pd.concat([df_rule[df_rule["arm"].isin([B, S])], other], ignore_index=True)
-    wide, sp = obs_table(both, [B, S, S2], "dice", structures)
-    n_rule, n_other = len(pairs_of(df_rule, S, structures)), len(pairs_of(df_other, S, structures))
-    out("-" * 100)
-    out(f"F3  SENSITIVITY BESIDE F2: macro Dice, slice spacing above {ENDPOINT_MM:g} mm, on the pairs both D1 "
-        f"runs have")
-    out(f"    D1 with B's checkpoint rule: {n_rule} pairs; D1 with the other checkpoint: {n_other}; both: {len(wide)}")
-    out(HEAD)
-    res = {"n_common": int(len(wide))}
-    for key, tag, a, b in (("rule", "F2: B - D1 (rule)", B, S), ("other", "F3: B - D1 (other)", B, S2),
-                           ("d1", "D1 (other) - D1 (rule)", S2, S)):
-        d, _, _, n = subject_diff(wide, sp, a, b, "above 3 mm")
-        res[key] = paired_summary(d.to_numpy(float))
-        out(line(tag, res[key], n))
-    out(f"    B = {B!r}; D1 = {S!r}; 'rule' = D1's checkpoint of B's checkpoint rule, 'other' = this run's.")
-    out("    No verdict is drawn from this block: the verdict of H3 uses B's checkpoint rule and all pairs.")
-    return res
-
-
-def rule_csv_of(single_stage_csv) -> Optional[Path]:
-    """The table of the run with B's checkpoint rule that belongs to a
-    sensitivity table: the same file name without its __checkpoint_* part."""
-    p = Path(single_stage_csv)
-    if not _SENSITIVITY_NAME.search(p.stem):
-        return None
-    return p.with_name(_SENSITIVITY_NAME.sub("", p.stem) + p.suffix)
-
-
 def resolve_run(args) -> None:
-    """--fold / --selection [/ --chk]: the two tables of that D1 test run, from the
-    inventory record and ss.run_names (the one place that names D1's files). The
-    paper's table must still be the file the inventory looked at."""
-    inv = ss.load_inventory(Path(args.inventory))
-    ss.check_pins(inv, whats=("paper_metrics_csv",))
-    rule = ss.load_checkpoint_rule()["checkpoint_rule"]
-    names = ss.run_names(args.fold, args.selection, args.chk, rule, inv["paper"]["metrics_csv"])
-    args.paper_csv = str(inv["paper"]["metrics_csv"])
-    args.single_stage_csv = str(names["S_METRICS_CSV"])
-    args.sensitivity = bool(args.sensitivity or names["S_SENSITIVITY"] == "1")
-    if not Path(args.single_stage_csv).is_file():
-        raise ss.Stop(f"no table of this run yet: {args.single_stage_csv}\n"
-                      f"      it is written by nnunet-c/run_eval_single_stage.sh {args.fold} {args.selection}")
+    """--fold / --selection: the new table of that selection, named in one place
+    (nnunet-c/lib/stage2_regen.table_names)."""
+    from lib import stage2_regen as rg
+    t = rg.table_names(ss.PAPER_METRICS_CSV, args.fold, args.selection, True)
+    args.table = str(t["csv"])
+    if not Path(args.table).is_file():
+        raise ss.Stop(f"no table of this run yet: {args.table}\n"
+                      f"      it is written by nnunet-c/run_build_regenerated_table.sh {args.fold} "
+                      f"{args.selection} with_single_stage")
+    rec = Path(t["record"])
+    if rec.is_file():
+        r = ss.load_json(rec)
+        print(f"table built at commit {r.get('git_head')} from:")
+        for a, pr in r.get("provenance", {}).items():
+            print(f"    {a}: {pr.get('file')}")
 
 
 def run(args) -> int:
-    df, arm, mode = load_tables(args.paper_csv, args.single_stage_csv, args.mode)
-    sensitivity = bool(args.sensitivity or _SENSITIVITY_NAME.search(Path(args.single_stage_csv).stem))
-    print(f"paper table:   {args.paper_csv}")
-    print(f"single-stage:  {args.single_stage_csv}")
-    report(df, arm, mode, args.expect_subjects, sensitivity)
-    if sensitivity:
-        rule_csv = Path(args.beside) if args.beside else rule_csv_of(args.single_stage_csv)
-        if rule_csv is None:
-            print("F3: no table to put beside (name the run with B's checkpoint rule with --beside).")
-        elif not rule_csv.is_file():
-            print(f"F3: the table of the run with B's checkpoint rule is not there: {rule_csv}")
-        elif rule_csv.resolve() == Path(args.single_stage_csv).resolve():
-            raise ss.Stop("--beside names the sensitivity table itself")
-        else:
-            df_rule, arm_rule, mode_rule = load_tables(args.paper_csv, rule_csv, mode)
-            print(f"beside (F2):   {rule_csv}")
-            beside(df_rule, df, arm, out=print)
-            print("=" * 100)
+    df, arm, mode = load_tables(args.table, args.mode)
+    print(f"table: {args.table}")
+    report(df, arm, mode, args.expect_subjects, args.expect_pairs)
     return 0
 
 
@@ -590,15 +530,15 @@ def _tables(diffs: Sequence[float], seed: int = 0, steps=(2, 3, 6, 9), gain: flo
     return df[df["arm"] != ss.S_ARM].reset_index(drop=True), df[df["arm"] == ss.S_ARM].reset_index(drop=True)
 
 
-def _run_synthetic(paper, single, expect=EXPECT_SUBJECTS, sensitivity=False, quiet=True) -> Dict:
+def _run_synthetic(paper, single, expect=EXPECT_SUBJECTS, expect_pairs=100, quiet=True) -> Dict:
     import tempfile
+    import pandas as pd
     with tempfile.TemporaryDirectory() as d:
-        p, s = Path(d) / "metrics_long.csv", Path(d) / "metrics_long_single_stage_fold0_all.csv"
-        paper.to_csv(p, index=False)
-        single.to_csv(s, index=False)
-        df, arm, mode = load_tables(p, s, None)
+        p = Path(d) / "metrics_long_regenerated_fold0_all_with_single_stage.csv"
+        pd.concat([paper, single], ignore_index=True).to_csv(p, index=False)
+        df, arm, mode = load_tables(p, None)
     sink = (lambda *_a, **_k: None) if quiet else print
-    return report(df, arm, mode, expect, sensitivity, out=sink)
+    return report(df, arm, mode, expect, expect_pairs, out=sink)
 
 
 def _selftest() -> int:
@@ -743,35 +683,15 @@ def _selftest() -> int:
           "verdict stands and the three-arm comparisons use the 99 pairs all arms have (24 subjects above "
           "3 mm when it was a subject's only such pair); a pair with one structure missing counts as missing")
 
-    # sensitivity run: never a verdict
-    r = _run_synthetic(paper, single, sensitivity=True)
-    assert r["verdict"] is None and r["interim"] == "sensitivity"
-    assert _SENSITIVITY_NAME.search("metrics_long_single_stage_fold0_subset__checkpoint_final")
-    assert not _SENSITIVITY_NAME.search("metrics_long_single_stage_fold0_all")
-    print("  ok    a sensitivity run (another checkpoint) prints no verdict; it is recognised by --sensitivity "
-          "or by its file name")
-    # F3 beside F2: the other checkpoint is 0.004 worse for every subject, and only the subset is there
-    S = ss.S_ARM
-    sub_keys = set(zip(single["case"], single["step"]))
-    sub_keys = {(c, s) for c, s in sub_keys if s == 9}                 # one volume per subject, above 3 mm
-    pick = lambda df_: df_[[(c, s) in sub_keys for c, s in zip(df_["case"], df_["step"])]]   # noqa: E731
-    rule_sub = pick(single).reset_index(drop=True)
-    other_sub = rule_sub.assign(dice=rule_sub["dice"] - 0.004)
-    with tempfile.TemporaryDirectory() as d_:
-        pp = Path(d_) / "metrics_long.csv"
-        paper.to_csv(pp, index=False)
-        f_rule, f_other = Path(d_) / "m_fold0_subset.csv", Path(d_) / "m_fold0_subset__checkpoint_final.csv"
-        rule_sub.to_csv(f_rule, index=False)
-        other_sub.to_csv(f_other, index=False)
-        assert rule_csv_of(f_other) == f_rule and rule_csv_of(f_rule) is None
-        df_r, arm_r, mode_r = load_tables(pp, f_rule, None)
-        df_o, _, _ = load_tables(pp, f_other, None)
-    bz = beside(df_r, df_o, arm_r, out=lambda *_a, **_k: None)
-    assert bz["n_common"] == 25 and bz["rule"]["n"] == 25
-    assert abs(bz["other"]["mean"] - bz["rule"]["mean"] - 0.004) < 1e-9
-    assert abs(bz["d1"]["mean"] + 0.004) < 1e-9 and bz["d1"]["n_above"] == 0
-    print("  ok    F3 beside F2: on the 25 pairs both D1 runs have, a checkpoint that is 0.004 worse shows as "
-          "+0.004 in 'B - D1' and as -0.004 in 'D1 (other) - D1 (rule)'")
+    # the verdict waits for all pairs of the NEW "Cascade UNet" too
+    r = _run_synthetic(paper, single, expect_pairs=115)
+    assert r["verdict"] is None and r["interim"] == f"{B}: 100 of 115", r["interim"]
+    b_sub = paper[(paper["arm"] != B) | paper["step"].isin([9])]
+    s_sub = single[single["step"].isin([9])]
+    r = _run_synthetic(b_sub, s_sub)
+    assert r["verdict"] is None and r["interim"] == f"{B}: 25 of 100" and r["primary"]["n"] == 25
+    print("  ok    the verdict waits for every pair of BOTH arms: 'Cascade UNet' with 100 of 115, or both "
+          "arms with the subset only -> INTERIM, numbers printed, no verdict")
 
     # the unit
     assert "25 subjects" in assert_one_scan_each(sorted(set(paper["case"])), 25)
@@ -783,9 +703,9 @@ def _selftest() -> int:
         (lambda: assert_one_scan_each(["10000_20330115", "10000_20340115", "atlas_orbit0001_ubMask"], None),
          "two scans of one subject among case ids of both forms"),
         (lambda: assert_one_scan_each(sorted(set(paper["case"])), 24), "another number of subjects"),
-        (lambda: _run_synthetic(pd.concat([paper, single]), single), "the paper's csv holding the new arm"),
-        (lambda: _run_synthetic(paper, pd.concat([single, paper[paper["arm"] == B]])), "two arms in the new csv"),
-        (lambda: _run_synthetic(paper[paper["arm"] != B], single), "no 'Cascade UNet' in the paper's csv"),
+        (lambda: _run_synthetic(paper, single.iloc[0:0]), "a table without 'Single-stage' (the paper's own)"),
+        (lambda: _run_synthetic(paper, pd.concat([single, single.iloc[:4]])), "a row twice"),
+        (lambda: _run_synthetic(paper[paper["arm"] != B], single), "no 'Cascade UNet' in the table"),
         (lambda: _run_synthetic(paper[~((paper["arm"] == B) & (paper["step"] == 9))], single),
          "a single-stage pair the paper's arm lacks"),
     ):
@@ -796,8 +716,9 @@ def _selftest() -> int:
             pass
     p2, s2 = _tables(np.linspace(0.015, 0.045, 25), dated_ids=False)
     assert _run_synthetic(p2, s2)["verdict"] == "TWO-STAGE BETTER"
-    print("  ok    stops: two scans of one subject, another number of subjects, the new arm inside the paper's "
-          "csv, two arms in the new csv, a missing paper arm, a single-stage pair the paper's arm lacks")
+    print("  ok    stops: two scans of one subject, another number of subjects, a table without "
+          "'Single-stage' (such as the paper's metrics_long.csv), a row twice, no 'Cascade UNet', a "
+          "single-stage pair that 'Cascade UNet' lacks")
 
     print("\n  --- the report as it prints, for one synthetic table (TWO-STAGE BETTER planted) ---")
     paper, single = _tables(np.linspace(0.015, 0.045, 25))
@@ -809,22 +730,14 @@ def _selftest() -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--fold", default=None, help="with --selection: take both tables of that D1 test "
-                                                 "run from the inventory record (no path to type)")
+    ap.add_argument("--fold", default=None, help="with --selection: the new table of that selection")
     ap.add_argument("--selection", default=None, choices=ss.SELECTIONS)
-    ap.add_argument("--chk", default=None, help="with --fold/--selection: the checkpoint of a "
-                                                "sensitivity run (default: B's checkpoint rule)")
-    ap.add_argument("--inventory", default=str(ss.INVENTORY_JSON))
-    ap.add_argument("--paper-csv", help="the paper's metrics_long.csv (read only)")
-    ap.add_argument("--single-stage-csv", help="the new csv of arm 'Single-stage'")
-    ap.add_argument("--mode", default=None, help="sweep mode (default: the only one in the tables)")
+    ap.add_argument("--table", help="the new csv holding 'nnUNet', the regenerated 'Cascade UNet' and 'Single-stage'")
+    ap.add_argument("--mode", default=None, help="sweep mode (default: the only one in the table)")
     ap.add_argument("--expect-subjects", type=int, default=EXPECT_SUBJECTS,
                     help=f"number of test subjects that is asserted (default {EXPECT_SUBJECTS})")
-    ap.add_argument("--beside", default=None,
-                    help="for a sensitivity table: the table of the run with B's checkpoint rule to "
-                         "print beside it (default: the same file name without __checkpoint_*)")
-    ap.add_argument("--sensitivity", action="store_true",
-                    help="the csv comes from another checkpoint than B's checkpoint rule: no verdict")
+    ap.add_argument("--expect-pairs", type=int, default=EXPECT_PAIRS,
+                    help=f"pairs both arms must have before a verdict is printed (default {EXPECT_PAIRS})")
     ap.add_argument("--self-test", action="store_true")
     return ap
 
@@ -837,11 +750,11 @@ def main() -> int:
     if args.fold is not None or args.selection is not None:
         if args.fold is None or args.selection is None:
             ap.error("--fold and --selection go together")
-        if args.paper_csv or args.single_stage_csv:
-            ap.error("give either --fold/--selection or the two csv paths, not both")
+        if args.table:
+            ap.error("give either --fold/--selection or --table, not both")
         resolve_run(args)
-    elif not args.paper_csv or not args.single_stage_csv:
-        ap.error("--fold and --selection, or --paper-csv and --single-stage-csv, are required")
+    elif not args.table:
+        ap.error("--fold and --selection, or --table, are required")
     return run(args)
 
 

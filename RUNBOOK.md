@@ -309,64 +309,165 @@ in it is tuned.
 What is B's stays B's, and the scripts read it from B's own records instead of from
 this text: the Dataset835 fold-2 starting weights, the preprocessed arrays and
 `splits_final.json` of Dataset855, the fold, the epochs and learning rate, the
-step-stratified batches, `nnUNet_compile=f`, the checkpoint that is evaluated, the
-stored test inputs, the evaluation code.
+step-stratified batches, `nnUNet_compile=f`, the stored test inputs, the evaluation
+code.
 
-- Nothing of B, of C or of the paper's tables is written. D1 only adds files (list in
-  9.10), and every step refuses to overwrite one that exists: when a step has to be
-  repeated, its message names the file that you move away yourself.
-- Three records in `nnunet-c/staging/_single_stage/` let the later steps start:
-  `inventory.json` (PASS), `checkpoint_check.json` (names B's checkpoint rule) and
-  `smoke_pass.json`.
-- A step that prints `STOP` ends the section there. Nothing after it is run.
+- **Checkpoint.** D1 is evaluated with `checkpoint_final.pth`, as B and C are
+  (section 10). No checkpoint is selected; there is no sensitivity run.
+- **Two gates.** *Training gate*: the inventory's facts and A1 to A4, the
+  environment check (11.4) and the smoke test (11.6). D1 may train as soon as these
+  pass. *Comparison gate*: the inventory's A6 (the paper's table) and the new
+  predictions of B. Every step that compares D1 with B waits for them. A5 of the
+  inventory describes B's old test predictions; it is report only.
+- **Installed modules.** The launchers install nothing. They refuse to run when an
+  installed runtime module, `corrector_resampling.py` or the single-stage trainer
+  differs from the repository's file, and they record the SHA-256 of each, the host,
+  the GPU and the nnunetv2 and torch versions with every run
+  (`nnunet-c/staging/_single_stage/runs/`, and `provenance_<selection>.json` beside
+  D1's predictions).
+- **Comparison (part H).** `single_stage_summary.py` reads "nnUNet", "Cascade UNet"
+  and "Single-stage" from the new table of section 10, not from `metrics_long.csv`.
+  The verdict is printed only when all 115 pairs of the new "Cascade UNet" and of
+  "Single-stage" are present; before that it prints INTERIM. The margin is 0.01.
+- The snapshot naming of `nnUNetTrainer_OrbitalCascade` (a file named for epoch N
+  stores epoch N-50) is left as it is.
+- Nothing of B, of C or of the paper's tables is written. Every step refuses to
+  overwrite a file that exists: when a step has to be repeated, its message names the
+  file that you move away yourself.
+
+Files D1 adds:
+
+| Where | What |
+|---|---|
+| `$nnUNet_preprocessed/Dataset855_PHOTON_CT_CORR_B_stacked/nnUNetPlansFinetuneSingle.json` | the derived plan: the one file added inside an existing nnU-Net folder |
+| `$nnUNet_results/Dataset855_PHOTON_CT_CORR_B_stacked/nnUNetTrainer_OrbitalSingleStage__nnUNetPlansFinetuneSingle__3d_fullres/` | D1's training (new folder) |
+| `nnunetv2/training/nnUNetTrainer/nnUNetTrainer_OrbitalSingleStage.py` (site-packages) | the trainer class, installed by you in 11.2 |
+| `nnunet-c/staging/_single_stage/` | `inventory.json`, `smoke_pass.json`, `runs/`, the scratch folder of the smoke test |
+| `nnunet-c/test_input/PHOTON_CT_CORR_S_single/<subset\|all>/` | links to B's stored `imagesTs` files and B's `test_cases_map.json` restricted to the pairs |
+| `nnunet-c/predictions/PHOTON_CT_CORR_S_single/fold_0/` | D1's test predictions (nnU-Net's own export), `prediction_provenance.json`, `provenance_<subset\|all>.json` |
+| `nnunet-c/predictions/PHOTON_CT_CORR_S_single/<subset\|all>/` | `alignment_fold0.json`, `eval_S_fold0.csv` |
+| `nnunet-c/logs/train_single_stage_fold0.log` | the training log |
+
+## 10. Regenerated stage-2 predictions
+
+**Why.** Checked on masi-55 on 2026-12-18: the files behind "Cascade UNet"
+(`nnunet-c/predictions/PHOTON_CT_CORR_B_stacked/fold_0`, written 2026-07-17
+01:40 to 02:48) and "Proposed" (`nnunet-c/predictions/PHOTON_CT_CORR_C_cnisp/fold_0`,
+written 2026-07-16 10:36 to 11:08) were written while their models were still
+training (B: 2026-07-16 12:25 to 2026-07-17 11:05; C: 2026-07-16 09:01 to
+2026-07-17 22:01). "nnUNet", "CNISP" and "Oracle" were written after their models
+finished.
+
+**Decisions.**
+1. Every stage-2 model is evaluated with `checkpoint_final.pth`: B, C and D1. No
+   checkpoint selection of any kind.
+2. B and C are both predicted again. "nnUNet", "CNISP" and "Oracle" stay as they
+   are. The old prediction folders stay on disk unchanged.
+3. Training and prediction run on masi-55 with this `.venv`; host, GPU, nnunetv2 and
+   torch versions are recorded with every run.
+
+**The runtime modules were installed again (2026-12-18).** The `nnunetv2` folder of
+`.venv` is dated 2026-09-28 14:48, after both trainings ended, and the four runtime
+modules (`nnUNetTrainer_corrector.py`, `nnUNetTrainer_OrbitalCascade.py`,
+`corrector_augment.py`, `corrector_stratified_loader.py`) were no longer in it
+(inventory of 2026-12-18: A2, four times "not installed"). They are installed again
+from the repository in 11.2; the date of that run is written to
+`nnunet-c/staging/_stage2_regen/module_install.json` and copied into
+`inventory.json` (`module_reinstall`). After it the byte-identical check of A2
+passes. That shows only that the installed copies equal the repository **now**, not
+that they are the copies B and C ran with in July. Whether this environment
+reproduces what the July training exported is checked by the environment check
+(11.4).
+
+**What the launcher does.** `nnunet-c/run_regenerate_stage2.sh <B|C> <fold> <subset|all>`
+runs the `nnUNetv2_predict` call of `run_corrector_predict.sh` with
+`-chk checkpoint_final.pth`, without `--continue_prediction`, `nnUNet_compile=f`, from
+links to the control's stored `imagesTs` and `prevsegTs` files, into
+`nnunet-c/predictions/<CTRL_DATASET_NAME>__final/fold_<fold>` (`fold_<fold>_subset` for
+the subset). It installs nothing, builds no test input and runs no CNISP. It refuses
+to run before 11.3 and 11.4 passed, when an installed module differs from the
+repository, when `checkpoint_final.pth` does not store the epoch `num_epochs` of
+`debug.json`, or when the output folder holds a prediction. `provenance.json` beside
+the predictions holds the checkpoint (path, SHA-256, stored epoch, mtime), the
+SHA-256 of every installed module, the nnunetv2 and torch versions, the git commit
+and whether the tree was clean, host and GPU, the command line, start and end time,
+the input folders and the number of pairs.
+
+**Grid alignment.** No new code resamples an image, changes a slice count or a
+spacing, or writes an image: every new prediction is written by nnU-Net's own export
+from stored inputs. `nnunet-c/diagnostics/check_stage2_alignment.py` runs on every new
+prediction folder before any metric is read; a FAIL stops the metrics of that arm
+and nothing is corrected. For B and C, when 11.3 recorded that the stored inputs did
+not change after the old predictions, each new prediction is also compared with the
+old one of the same pair: a shape or affine mismatch (i), a mean slice-axis offset
+above 0.1 of the slice spacing (R1) or an offset that grows with the step (R3) stops
+the metrics of that arm.
+
+**The new table.** `nnunet-c/run_build_regenerated_table.sh` derives a mask index
+from the paper's ("nnUNet", "CNISP", "Oracle" unchanged; "Cascade UNet" and
+"Proposed" pointing at the new predictions; "Single-stage" added when asked) and has
+`build_metrics.py` write a new CSV beside `metrics_long.csv`. Neither
+`metrics_long.csv` nor `mask_index.json` is written. No figure is made.
+
+Files this adds:
+
+| Where | What |
+|---|---|
+| `nnunet-c/staging/_stage2_regen/` | `module_install.json`, `checks.json` (11.3), `env_check.json` (11.4), `stored_check_<B\|C>.json` (11.5), scratch folders of 11.4 and 11.5 |
+| `nnunet-c/test_input/<CTRL_DATASET_NAME>__final/fold_0_<subset\|all>/` | links to the stored `imagesTs` and `prevsegTs` files, the restricted `test_cases_map.json` |
+| `nnunet-c/predictions/<CTRL_DATASET_NAME>__final/fold_0_subset/`, `.../fold_0/` | the new predictions, `provenance.json`, `alignment.json`, `eval_<B\|C>_fold0.csv` |
+| beside the paper's `metrics_long.csv` | `mask_index_regenerated_fold0_<subset\|all>[_with_single_stage].json`, `metrics_long_regenerated_...csv`, `...provenance.json`, `..._summary.csv` |
+
+## 11. Run order for sections 9 and 10
+
+- One command per block, in this order. Paths are written out; only the `git`
+  blocks need the `cd` of 11.1.
+- A step that prints `STOP` ends the run there. Nothing after it is run.
 - `<gpu>` is the index you choose after `nvidia-smi`. A block pasted with `<gpu>`
   still in it starts nothing.
-- One command per block, in this order. Paths are written out; only the `git` blocks
-  need the `cd` of 9.0.
+- You start every command. Nothing here starts a training or a prediction by itself.
 
-### 9.0 Shell, branch, environment
+### 11.1 Shell, branch, environment
 
 ```bash
 cd /fs5/p_masi/linz18/local_projects/CNISP
 ```
 ```bash
-source /fs5/p_masi/linz18/local_projects/CNISP/.venv/bin/activate
-```
-Look at: no error; `python3` is now the one of `.venv`.
-
-```bash
 git status --short
 ```
-Look at: no line for the four runtime modules in `nnunet-c/engine/` (`nnUNetTrainer_corrector.py`, `nnUNetTrainer_OrbitalCascade.py`, `corrector_augment.py`, `corrector_stratified_loader.py`; an uncommitted change there stops the inventory) and none for `RUNBOOK.md`, `COMMANDS.md`, `.gitignore` (a local change there can block the checkout).
+Look at: no line for a file under `nnunet-c/engine/` (an uncommitted change there stops the inventory) and none for `RUNBOOK.md`, `COMMANDS.md`, `.gitignore`.
+
+While the branch is not on GitHub it comes as a bundle file that you download from the chat and copy to masi-55. `<bundle>` below is the full path of that file on masi-55:
+
+```bash
+git bundle verify <bundle>
+```
+Look at: `<bundle> is okay`. "The bundle requires this ref" with a commit your checkout lacks means the checkout is not at the commit the bundle was made for.
+
+```bash
+git fetch <bundle> claude/serene-pascal-6ccpux
+```
+Look at: a line that ends in `claude/serene-pascal-6ccpux -> FETCH_HEAD`.
+
+Once the branch is on GitHub, this block replaces the two above:
 
 ```bash
 git fetch origin claude/serene-pascal-6ccpux
 ```
-Look at: a line that ends in `claude/serene-pascal-6ccpux -> FETCH_HEAD`.
-
 ```bash
-git checkout claude/serene-pascal-6ccpux
+git merge --ff-only FETCH_HEAD
 ```
-Look at: `Switched to` the branch `claude/serene-pascal-6ccpux` and no "would be overwritten" error.
-
-Only if that block answers `error: pathspec 'claude/serene-pascal-6ccpux' did not match any file(s) known to git` (a clone that follows one branch only):
-
-```bash
-git checkout -b claude/serene-pascal-6ccpux FETCH_HEAD
-```
-Look at: `Switched to a new branch 'claude/serene-pascal-6ccpux'`.
+Look at: `Fast-forward` and the list of changed files. `fatal: Not possible to fast-forward` means the checkout has commits the branch lacks: stop and tell me.
 
 ```bash
 git log --oneline -3
 ```
-Look at: the commit(s) of the single-stage control (D1) on top of `d450036 cnisp: zero-latent average-shape Dice baseline`.
-
-Only later, when this branch got a new commit (for example after a STOP was reported):
+Look at: the commit "Regenerate stage-2 predictions with checkpoint_final.pth" on top of `ddb6393`.
 
 ```bash
-git pull --ff-only origin claude/serene-pascal-6ccpux
+source /fs5/p_masi/linz18/local_projects/CNISP/.venv/bin/activate
 ```
-Look at: `Fast-forward` and the changed files; then start again at the step that stopped.
+Look at: no error; the prompt shows `(eye-segmentation)`.
 
 ```bash
 export nnUNet_raw=/fs5/p_masi/linz18/EyeSegmentation/nnUNet_raw
@@ -382,21 +483,31 @@ export nnUNet_compile=f
 ```
 Look at: nothing is printed. These four are needed in every new shell (section 0).
 
-### 9.1 Inventory of B (reads only; no GPU)
+### 11.2 Your reinstall of the runtime modules, then the inventory again
 
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/scripts/install_single_stage_modules.py
+```
+Look at: `[install] installed` for the four runtime modules and for `nnUNetTrainer_OrbitalSingleStage.py`, each with its SHA-256; `[install] install record -> .../module_install.json`; `all five modules in nnunetv2 are the repo's files`. `DIFFERENT` stops: an installed copy is never overwritten.
+
+The inventory of 2026-12-18 said STOP and is kept under another name (the new one refuses to overwrite it):
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/staging/_single_stage/inventory.json /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/staging/_single_stage/inventory_2026-12-18_before_reinstall.json
+```
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/single_stage_inventory.py
 ```
-Look at: the last block, `INVENTORY: PASS`. Then, for the manuscript, under A3: the number of stage-2 samples, the samples per step (3, 6, 9, 12) in training and validation, the number of source scans and how many have samples on both sides of fold 0. Under A1: the line `torch.compile was off for B`, which checkpoints exist, the epoch stored in each beside the epoch in its name, and whether `checkpoint_best.pth` and `checkpoint_final.pth` hold the same weights. Under A6: 115 pairs from 25 cases.
+Look at: under A2 four times `installed copy is byte-identical`; the block `A2 (addendum)` with the install record, the statement that this shows only that the copies equal the repository now, and the reason; the last block `INVENTORY: training gate PASS; comparison gate PASS`. The lines `REPORT ONLY  A5: ...` (115 predictions older than the end of B's training) are expected and gate nothing.
 
-`INVENTORY: STOP` lists its reasons under that line (a runtime module that changed
-after B's training started is shown with its diff). `NOTE` lines do not stop. The
-record is written either way; after the cause of a STOP is settled, move
-`nnunet-c/staging/_single_stage/inventory.json` away and run the block again. If the
-paper's `mask_index.json` and `metrics_long.csv` are not in
-`comparison/viz/evaluation__thick/`, name them with `--mask-index` and `--metrics-csv`.
+### 11.3 Read-only checks of the old predictions and of the stored inputs (part A; no GPU)
 
-### 9.2 Which checkpoint made B's test predictions (GPU, one stored case)
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/stage2_checks.py
+```
+Look at, for B and for C: under A1 the epoch of the last `New best EMA pseudo Dice` before the first old file was written (the weights `checkpoint_best.pth` held then) and any `[predict] nnUNet-C ckpt=` line found; under A2 `the stored inputs cover all 115 pairs`, whether any stored input was written after the old predictions, and for C the CNISP model, run and checkpoint behind the test priors beside those of the training prelabels and of the "CNISP" arm; under A3 the log lines on the checkpoint of the "nnUNet" arm and the five other entries of B's `fold_0`. Last block: `PART A: PASS`. `PART A: STOP` names the control and the reason (pairs not covered; C's test priors and training prelabels from different CNISP models or checkpoints) and says what rebuilding would take; the regeneration of that control then refuses to start.
+
+### 11.4 Environment check (B0; GPU, one case)
 
 ```bash
 nvidia-smi
@@ -404,35 +515,48 @@ nvidia-smi
 Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
 
 ```bash
-CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_check_b_checkpoint.sh
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_check_env_reproduces.sh
 ```
-Look at: `differing voxels 0 of ...` and `IDENTICAL to B's stored prediction` for the first candidate, then `PASS:` and `B's checkpoint rule: checkpoint_best.pth` (or `checkpoint_final.pth`). If only a snapshot reproduces the stored prediction, if a Stage-7 selection artefact exists, or if no candidate reproduces it, the block ends with STOP: how to compare is then your advisor's and your decision.
+Look at: the header names the case, a validation case of B's `fold_0/validation` (exported at the end of the July training with the final weights), its raw image in `Dataset855_.../imagesTr` and its prior in `Dataset856_..._prior/labelsTr`. If that prior is not on disk as an image, the header says `mode 835`: one case of the Dataset835 fold-2 validation is used instead, and that does not exercise the four modules. The call it prints and runs is `nnUNetv2_predict -i <scratch>/imagesTs -o <scratch>/pred -d 855 -c 3d_fullres -tr nnUNetTrainer_OrbitalCascade -p nnUNetPlansFinetune -f 0 -chk checkpoint_final.pth -prev_stage_predictions <scratch>/prevsegTs`. Then the Dice per structure and the number of differing voxels, and `ENVIRONMENT CHECK: PASS` (identical, or every structure with Dice >= 0.999). `ENVIRONMENT CHECK: STOP` prints the Dice per structure and where the differences lie; nothing after this step is run.
 
-### 9.3 The derived plan (no GPU)
+### 11.5 One stored test case of each arm again (B1; GPU, report only)
+
+```bash
+nvidia-smi
+```
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
+
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_check_stored_prediction.sh B
+```
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_check_stored_prediction.sh C
+```
+Look at, each: the case (the pair with the largest slice spacing), the Dice per structure between the stored file and the new prediction, the differing voxels, and the line `REPORT (B): ...` / `REPORT (C): ...`. With 11.4 passed, a mismatch shows that the stored file came from other weights. This step stops nothing.
+
+### 11.6 D1: derived plan and smoke test (GPU; the real results tree is not written)
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/scripts/build_single_stage_plan.py
 ```
-Look at: `= 3 difference(s); everything else is identical` (changed `plans_name`; removed `configurations.3d_fullres.previous_stage`; removed the configuration it named), the line that `data_identifier` stays `nnUNetPlansFinetune_3d_fullres`, and `[plan] wrote .../nnUNetPlansFinetuneSingle.json`.
-
-### 9.4 Smoke test (GPU; the real results tree is not written)
+Look at: `= 3 difference(s); everything else is identical` (changed `plans_name`; removed `configurations.3d_fullres.previous_stage`; removed the configuration it named), the line that `data_identifier` stays `nnUNetPlansFinetune_3d_fullres`, and `[plan] wrote .../nnUNetPlansFinetuneSingle.json`. The resampling functions are B's (`resampling_fn_data: resample_data_or_seg_to_shape`, nnunetv2's own).
 
 ```bash
 nvidia-smi
 ```
-Look at: as in 9.2.
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
 
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_smoke_single_stage.sh
 ```
-Look at: every check line starts with `ok` (1 input channel, not cascaded, the starting weights equal the Dataset835 checkpoint, two batches with the step composition of the stratified loader, D1's transforms = B's minus the five mask transforms, finite losses), `UNEXPLAINED: 0` in the debug.json comparison, and the last block `SMOKE TEST: PASS`.
+Look at: the gate lines (`inventory: training gate PASS`, `environment check PASS`, six `[modules] identical` lines or `missing ... (not on the path ...)` for `corrector_resampling.py`); every check line starts with `ok`; `UNEXPLAINED: 0`; the last block `SMOKE TEST: PASS`.
 
-### 9.5 Training (GPU)
+### 11.7 D1: training (GPU)
 
 ```bash
 nvidia-smi
 ```
-Look at: as in 9.2.
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
 
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> nohup bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_train_single_stage.sh 0 > /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/logs/train_single_stage_fold0.log 2>&1 &
@@ -442,7 +566,7 @@ Look at: the shell prints the job number and the process id; everything else goe
 ```bash
 tail -f /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/logs/train_single_stage_fold0.log
 ```
-Look at: the four `[single-stage]` gate lines; `[install] identical` for B's four modules; the exported `CORRECTOR_*` values (B's record); the `nnUNetv2_train 855 3d_fullres 0 -p nnUNetPlansFinetuneSingle -tr nnUNetTrainer_OrbitalSingleStage -pretrained_weights` line, whose file is the Dataset835 fold-2 `checkpoint_final.pth` and not the adapted copy; `This split has ... training and ... validation cases.` with the counts of B's log; then `Epoch 0`. At the end: `Training done.` and `[train-S] done:`. Ctrl-C ends `tail`, not the training.
+Look at: the gate lines and `smoke test PASS`; `modules, host, GPU and versions recorded: .../runs/train_fold0_....json`; the exported `CORRECTOR_*` values (B's record); the `nnUNetv2_train 855 3d_fullres 0 -p nnUNetPlansFinetuneSingle -tr nnUNetTrainer_OrbitalSingleStage -pretrained_weights` line, whose file is the Dataset835 fold-2 `checkpoint_final.pth`; `This split has ... training and ... validation cases.` with the counts of B's log; then `Epoch 0`. At the end: `Training done.` and `[train-S] done:`. Ctrl-C ends `tail`, not the training. The next steps do not wait for it.
 
 Only if the training was interrupted (the log ends without `Training done.`):
 
@@ -454,108 +578,174 @@ tail -f /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/logs/train_single_stage
 ```
 Look at: `[train-S] RESUME: nnUNetv2_train ... --c`. It starts nothing when there is no `checkpoint_latest.pth` to continue from, or when `checkpoint_final.pth` already exists.
 
-### 9.6 Readout after training (no GPU, no inference)
+### 11.8 B ("Cascade UNet") again: the subset, then all pairs (GPU)
+
+```bash
+nvidia-smi
+```
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
+
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh B 0 subset
+```
+Look at: `environment check PASS`; `part A: no STOP for B`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `subset: 25 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `25 of 25 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0_subset/provenance.json`.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm B --fold 0 --selection subset
+```
+Look at: the `reference (old)` line (the old predictions, or `-` with the reason when 11.3 did not record unchanged inputs); `(i) grid: 25 of 25`; in the table the column new-old near zero; the `R3 slope` note; `ALIGNMENT (B, subset): PASS`. After `FAIL` no metric of this arm is read and nothing is corrected.
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh B 0 subset
+```
+Look at: `complete, 25 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 25 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0_subset/eval_B_fold0.csv`.
+
+```bash
+nvidia-smi
+```
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
+
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh B 0 all
+```
+Look at: `environment check PASS`; `part A: no STOP for B`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `all: 115 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `115 of 115 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0/provenance.json`.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm B --fold 0 --selection all
+```
+Look at: the `reference (old)` line (the old predictions, or `-` with the reason when 11.3 did not record unchanged inputs); `(i) grid: 115 of 115`; in the table the column new-old near zero; the `R3 slope` note; `ALIGNMENT (B, all): PASS`. After `FAIL` no metric of this arm is read and nothing is corrected.
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh B 0 all
+```
+Look at: `complete, 115 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 115 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0/eval_B_fold0.csv`.
+
+### 11.9 C ("Proposed") again: the subset, then all pairs (GPU)
+
+```bash
+nvidia-smi
+```
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
+
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh C 0 subset
+```
+Look at: `environment check PASS`; `part A: no STOP for C`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `subset: 25 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `25 of 25 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0_subset/provenance.json`.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm C --fold 0 --selection subset
+```
+Look at: the `reference (old)` line (the old predictions, or `-` with the reason when 11.3 did not record unchanged inputs); `(i) grid: 25 of 25`; in the table the column new-old near zero; the `R3 slope` note; `ALIGNMENT (C, subset): PASS`. After `FAIL` no metric of this arm is read and nothing is corrected.
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh C 0 subset
+```
+Look at: `complete, 25 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 25 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0_subset/eval_C_fold0.csv`.
+
+```bash
+nvidia-smi
+```
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
+
+```bash
+CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh C 0 all
+```
+Look at: `environment check PASS`; `part A: no STOP for C`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `all: 115 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `115 of 115 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0/provenance.json`.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm C --fold 0 --selection all
+```
+Look at: the `reference (old)` line (the old predictions, or `-` with the reason when 11.3 did not record unchanged inputs); `(i) grid: 115 of 115`; in the table the column new-old near zero; the `R3 slope` note; `ALIGNMENT (C, all): PASS`. After `FAIL` no metric of this arm is read and nothing is corrected.
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh C 0 all
+```
+Look at: `complete, 115 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 115 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0/eval_C_fold0.csv`.
+
+### 11.10 D1: readouts after its training (no inference in the first block)
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/single_stage_readout.py training --fold 0
 ```
-Look at: the EMA pseudo Dice of B and D1 from their logs (best value and its epoch, value at the last epoch); the Dice per class of `validation/summary.json` side by side; `D1's checkpoint_best.pth and checkpoint_final.pth hold the same weights: YES` or `NO` (NO means 9.8 applies); `UNEXPLAINED: 0`; the last line starts with `F1: both runs read`.
-
-### 9.7 Subset: one volume per subject (25)
+Look at: the EMA pseudo Dice of B and D1 from their logs (best value and its epoch, value at the last epoch); the Dice per class of `validation/summary.json` side by side; `UNEXPLAINED: 0`; the last line starts with `F1: both runs read`.
 
 ```bash
 nvidia-smi
 ```
-Look at: as in 9.2.
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
 
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 subset
 ```
-Look at: `[select] subset: 25 (case, step) pairs from 25 cases`; the checkpoint in the header line is B's checkpoint rule; `[select] 25 of 25 predictions present`.
+Look at: `[select] subset: 25 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_final.pth` in the header; the `[modules]` lines; `[select] 25 of 25 predictions present`.
 
 ```bash
-python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_single_stage_alignment.py --fold 0 --selection subset
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold 0 --selection subset
 ```
-Look at: `(i) grid: 25 of 25`; in the table the column D1-B near zero (the line under the table says what half a slice spacing and (step-1)/2 native slices would look like); `ALIGNMENT: PASS`. After `ALIGNMENT: FAIL` no metric of this run is read and nothing is corrected.
+Look at: the reference is B's new predictions of `subset` (11.8); `(i) grid: 25 of 25`; the column D1-B near zero; `ALIGNMENT (S, subset): PASS`.
 
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_single_stage.sh 0 subset
 ```
-Look at: the table with B, D1 and B-D1 per pair; `B's recomputed rows equal the rows of B's stored ...eval_B_fold0.csv`; `[build_metrics] 25 mask(s) -> 100 row(s)`.
-
-```bash
-python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/single_stage_summary.py --fold 0 --selection subset
-```
-Look at: `25 subjects, one scan each`; the pair counts; the `primary endpoint` line; `H3  INTERIM: 25 of 115 ... No verdict.`
-
-### 9.8 Only if 9.6 says D1's best and final differ: the subset with the other checkpoint
-
-Written for B's checkpoint rule `checkpoint_best.pth`, where the other file is
-`checkpoint_final.pth`. If 9.2 named `checkpoint_final.pth`, write
-`checkpoint_best.pth` in the four blocks.
+Look at: `comparison gate PASS`; the table with B, D1 and B-D1 per pair, where B is B's new prediction.
 
 ```bash
 nvidia-smi
 ```
-Look at: as in 9.2.
-
-```bash
-CUDA_VISIBLE_DEVICES=<gpu> CHK=checkpoint_final.pth bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 subset
-```
-Look at: `SENSITIVITY run: not B's checkpoint rule`; the output folder ends in `fold_0__checkpoint_final`; `[select] 25 of 25 predictions present`.
-
-```bash
-python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_single_stage_alignment.py --fold 0 --selection subset --chk checkpoint_final.pth
-```
-Look at: `ALIGNMENT: PASS`.
-
-```bash
-CHK=checkpoint_final.pth bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_single_stage.sh 0 subset
-```
-Look at: as in 9.7; the new tables carry `__checkpoint_final` in their names.
-
-```bash
-python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/single_stage_summary.py --fold 0 --selection subset --chk checkpoint_final.pth
-```
-Look at: `H3  NO VERDICT: this is a sensitivity run`, and the block `F3  SENSITIVITY BESIDE F2` with its three lines on the pairs both D1 runs have. The verdict of 9.9 never uses this run.
-
-### 9.9 All pairs of arm "Cascade UNet" (115)
-
-```bash
-nvidia-smi
-```
-Look at: as in 9.2.
+Look at: a GPU with no process on it; its index replaces `<gpu>` in the next block.
 
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 all
 ```
-Look at: `[select] all: 115 (case, step) pairs from 25 cases`; `provenance of ... matches; continuing` (the 25 volumes of 9.7 are not predicted again); `[select] 115 of 115 predictions present`.
+Look at: `[select] all: 115 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_final.pth` in the header; the `[modules]` lines; `[select] 115 of 115 predictions present`; `provenance of ... matches; continuing` (the 25 volumes of the subset are not predicted again).
 
 ```bash
-python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_single_stage_alignment.py --fold 0 --selection all
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold 0 --selection all
 ```
-Look at: `(i) grid: 115 of 115`; the table per step and structure; `ALIGNMENT: PASS`.
+Look at: the reference is B's new predictions of `all` (11.8); `(i) grid: 115 of 115`; the column D1-B near zero; `ALIGNMENT (S, all): PASS`.
 
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_single_stage.sh 0 all
 ```
-Look at: `B's recomputed rows equal the rows of B's stored ...eval_B_fold0.csv`; `[build_metrics] 115 mask(s) -> 460 row(s)`.
+Look at: `comparison gate PASS`; the table with B, D1 and B-D1 per pair, where B is B's new prediction.
+
+### 11.11 The new table and its numbers (no GPU)
+
+Without D1 (needs 11.8 and 11.9 for all pairs):
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_build_regenerated_table.sh 0 all
+```
+Look at: for 'Cascade UNet' and 'Proposed' `115 pairs, provenance complete ..., alignment PASS`; `entries per arm`; `[build_metrics] ... row(s)`; `every row of the unchanged arms equals the paper's`. A STOP names the arm and the reason (no provenance, other pairs than the table's, predictions older than the checkpoint, no alignment PASS, or a value of an unchanged arm that differs from the paper's).
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/regenerated_summary.py --fold 0 --selection all
+```
+Look at: the head lines with the commit and the `provenance.json` of each regenerated arm; `C2  OLD AGAINST NEW` for 'Cascade UNet' and 'Proposed' (macro Dice per slice-spacing interval, Dice per structure, new - old with its interval, `pairs whose macro Dice moved by more than 0.01`); `C3` with 'Cascade UNet' - 'nnUNet', 'Proposed' - 'nnUNet', 'Cascade UNet' - 'Proposed', above 3 mm first; slopes, signed volume error and volume CoV per arm; `summary csv ... -> ..._summary.csv`.
+
+With D1 (needs 11.10 too; the subset first gives an interim reading, `all` the verdict):
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_build_regenerated_table.sh 0 subset with_single_stage
+```
+Look at: as above, with a line for 'Single-stage'.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/single_stage_summary.py --fold 0 --selection subset
+```
+Look at: `25 subjects, one scan each`; the pair counts; the `primary endpoint` line; `H3  INTERIM: ... No verdict.`
+
+```bash
+bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_build_regenerated_table.sh 0 all with_single_stage
+```
+Look at: as above, with a line for 'Single-stage'.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/single_stage_summary.py --fold 0 --selection all
 ```
-Look at: `all 115 pairs of both arms present`; `H3  VERDICT (margin 0.01):` followed by EQUIVALENT, TWO-STAGE BETTER, SINGLE-STAGE BETTER or INCONCLUSIVE, with `one training run per arm; run-to-run variation is not measured` under it; H4 is described without a verdict.
+Look at: `25 subjects, one scan each`; the pair counts; the `primary endpoint` line; `all 115 pairs of both arms present`; `H3  VERDICT (margin 0.01):` followed by EQUIVALENT, TWO-STAGE BETTER, SINGLE-STAGE BETTER or INCONCLUSIVE, with `one training run per arm; run-to-run variation is not measured` under it; H4 is described without a verdict.
 
-### 9.10 Files D1 adds (nothing else is written)
-
-| Where | What |
-|---|---|
-| `$nnUNet_preprocessed/Dataset855_PHOTON_CT_CORR_B_stacked/nnUNetPlansFinetuneSingle.json` | the derived plan: the one file added inside an existing nnU-Net folder |
-| `$nnUNet_results/Dataset855_PHOTON_CT_CORR_B_stacked/nnUNetTrainer_OrbitalSingleStage__nnUNetPlansFinetuneSingle__3d_fullres/` | D1's training (new folder) |
-| `nnunetv2/training/nnUNetTrainer/nnUNetTrainer_OrbitalSingleStage.py` (site-packages) | the trainer class, added beside B's four modules; those are compared with the repo's files and never replaced |
-| `nnunet-c/staging/_single_stage/` | the three records and the scratch folders of 9.2 and 9.4 |
-| `nnunet-c/test_input/PHOTON_CT_CORR_S_single/<subset\|all>/` | links to B's stored `imagesTs` files and B's `test_cases_map.json` restricted to the pairs |
-| `nnunet-c/predictions/PHOTON_CT_CORR_S_single/fold_0/` (`fold_0__checkpoint_final/` for 9.8) | D1's test predictions, written by nnU-Net's own export |
-| `nnunet-c/predictions/PHOTON_CT_CORR_S_single/<subset\|all>/` | `alignment_fold0.json`, `eval_S_fold0.csv`, `eval_B_fold0_recomputed.csv` |
-| beside the paper's `metrics_long.csv` | `mask_index_single_stage_fold0_<subset\|all>.json`, `metrics_long_single_stage_fold0_<subset\|all>.csv` |
-| `nnunet-c/logs/train_single_stage_fold0.log` | the training log of 9.5 |
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/regenerated_summary.py --fold 0 --selection all --with-single-stage
+```
+Look at: as the summary above, with 'Single-stage' among the arms of the per-arm blocks.
