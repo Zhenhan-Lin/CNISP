@@ -5,8 +5,10 @@
 # changes and nothing else:
 #     -tr / -p                    the single-stage trainer and its derived plan
 #     -prev_stage_predictions     not passed (there is no mask input)
-#     -chk checkpoint_final.pth   as every stage-2 model (B and C are predicted
-#                                 again with it by run_regenerate_stage2.sh)
+#     -chk checkpoint_best.pth    as B's call and as every stage-2 model (B and C
+#                                 are predicted again with it by
+#                                 run_regenerate_stage2.sh); only after the
+#                                 training ended, when it cannot change any more
 # Same as B: nnUNet_compile=f, nnU-Net's defaults for mirroring and step size
 # (neither is set here, as in B's call), --continue_prediction.
 #
@@ -52,7 +54,7 @@ RUN_RECORD="$HERE/predictions/PHOTON_CT_CORR_S_single/fold_$FOLD/provenance_$SEL
       Nothing is overwritten; move that file away yourself to run this selection again."
 S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require env --require modules --require plan \
             --fold "$FOLD" --selection "$SELECTION" --record "$RUN_RECORD" \
-            --what "test predictions of the single-stage control, fold $FOLD, $SELECTION, checkpoint_final.pth")" || exit 1
+            --what "test predictions of the single-stage control, fold $FOLD, $SELECTION, checkpoint_best.pth")" || exit 1
 eval "$S_ENV"
 [[ "$S_RUN_RECORD" == "$RUN_RECORD" ]] || stop "the run record is not where lib/single_stage.py names it"
 
@@ -61,6 +63,12 @@ CKPT_PATH="$FOLD_DIR/$S_CHK"
 if [[ ! -f "$CKPT_PATH" ]]; then
     rm -f "$RUN_RECORD"      # written a moment ago by this call; nothing was predicted
     stop "D1's training has not finished: no $CKPT_PATH"
+fi
+# checkpoint_best.pth is overwritten while a training runs: it is read only when
+# checkpoint_final.pth of the full length exists and is not older than it.
+if ! python3 "$HERE/scripts/regenerate_stage2.py" checkpoint --fold-dir "$FOLD_DIR"; then
+    rm -f "$RUN_RECORD"
+    exit 1
 fi
 
 echo "================================================================"

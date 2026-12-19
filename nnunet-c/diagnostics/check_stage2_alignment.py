@@ -94,7 +94,7 @@ def resolve(args) -> Dict:
             if not ref_prov.is_file():
                 raise ss.Stop(f"B has no new predictions for '{args.selection}' ({ref_prov}): D1 is "
                               f"compared with them, so this check waits for them.")
-            ck = Path(b["R_FOLD_DIR"]) / rg.FINAL_CHK
+            ck = Path(b["R_FOLD_DIR"]) / rg.EVAL_CHK
             bad = rs.verify_provenance(ss.load_json(ref_prov), Path(b["R_PRED_DIR"]),
                                        [p["case_id"] for p in pairs], ck.stat().st_mtime if ck.is_file() else None,
                                        ss.sha256_file(ck) if ck.is_file() else "missing",
@@ -246,7 +246,7 @@ def run(args) -> int:
     with open(record_path, "x") as f:
         json.dump({
             "status": status, "failures": failures, "notes": notes, "arm": r["arm"],
-            "fold": str(args.fold), "selection": args.selection, "checkpoint": rg.FINAL_CHK,
+            "fold": str(args.fold), "selection": args.selection, "checkpoint": rg.EVAL_CHK,
             "pred_dir": str(pred_dir), "reference_dir": str(ref_dir) if ref_dir else None,
             "reference": r["why"], "ras_axis": ras_axis, "nnunet_config": str(cfg_yaml),
             "rules": {"affine_atol": al.AFFINE_ATOL, "r1_min_cases": al.R1_MIN_CASES,

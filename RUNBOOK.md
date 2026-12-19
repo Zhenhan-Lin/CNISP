@@ -312,8 +312,9 @@ this text: the Dataset835 fold-2 starting weights, the preprocessed arrays and
 step-stratified batches, `nnUNet_compile=f`, the stored test inputs, the evaluation
 code.
 
-- **Checkpoint.** D1 is evaluated with `checkpoint_final.pth`, as B and C are
-  (section 10). No checkpoint is selected; there is no sensitivity run.
+- **Checkpoint.** D1 is evaluated with `checkpoint_best.pth` of its finished
+  training, as B and C are (section 10), and only once `checkpoint_final.pth`
+  exists. There is no sensitivity run.
 - **Two gates.** *Training gate*: the inventory's facts and A1 to A4, the
   environment check (11.4) and the smoke test (11.6). D1 may train as soon as these
   pass. *Comparison gate*: the inventory's A6 (the paper's table) and the new
@@ -359,8 +360,16 @@ training (B: 2026-07-16 12:25 to 2026-07-17 11:05; C: 2026-07-16 09:01 to
 finished.
 
 **Decisions.**
-1. Every stage-2 model is evaluated with `checkpoint_final.pth`: B, C and D1. No
-   checkpoint selection of any kind.
+1. Every stage-2 prediction uses `checkpoint_best.pth`: B, C and D1 (decision of
+   2026-12-19; until then it was `checkpoint_final.pth`). It is the checkpoint
+   `run_corrector_predict.sh` names by default, and nnU-Net overwrites it while a
+   training runs, which is how the paper's files came from mid-training weights.
+   So it is read only after the training ended: `checkpoint_final.pth` must exist,
+   store the epoch `num_epochs` of `debug.json` and not be older than it. For B and
+   C both files hold the same weights (epoch 300); for D1 they may differ. The
+   "nnUNet" arm was predicted with `checkpoint_final.pth` of Dataset835 fold 2 and
+   stays as it is. The environment check (11.4) keeps `checkpoint_final.pth`: the
+   validation export it reproduces was written with the final weights.
 2. B and C are both predicted again. "nnUNet", "CNISP" and "Oracle" stay as they
    are. The old prediction folders stay on disk unchanged.
 3. Training and prediction run on masi-55 with this `.venv`; host, GPU, nnunetv2 and
@@ -381,13 +390,13 @@ reproduces what the July training exported is checked by the environment check
 
 **What the launcher does.** `nnunet-c/run_regenerate_stage2.sh <B|C> <fold> <subset|all>`
 runs the `nnUNetv2_predict` call of `run_corrector_predict.sh` with
-`-chk checkpoint_final.pth`, without `--continue_prediction`, `nnUNet_compile=f`, from
+`-chk checkpoint_best.pth`, without `--continue_prediction`, `nnUNet_compile=f`, from
 links to the control's stored `imagesTs` and `prevsegTs` files, into
-`nnunet-c/predictions/<CTRL_DATASET_NAME>__final/fold_<fold>` (`fold_<fold>_subset` for
+`nnunet-c/predictions/<CTRL_DATASET_NAME>__best/fold_<fold>` (`fold_<fold>_subset` for
 the subset). It installs nothing, builds no test input and runs no CNISP. It refuses
 to run before 11.3 and 11.4 passed, when an installed module differs from the
-repository, when `checkpoint_final.pth` does not store the epoch `num_epochs` of
-`debug.json`, or when the output folder holds a prediction. `provenance.json` beside
+repository, when the training has not ended (no `checkpoint_final.pth` storing the
+epoch `num_epochs` of `debug.json`, or a `checkpoint_best.pth` newer than it), or when the output folder holds a prediction. `provenance.json` beside
 the predictions holds the checkpoint (path, SHA-256, stored epoch, mtime), the
 SHA-256 of every installed module, the nnunetv2 and torch versions, the git commit
 and whether the tree was clean, host and GPU, the command line, start and end time,
@@ -414,8 +423,8 @@ Files this adds:
 | Where | What |
 |---|---|
 | `nnunet-c/staging/_stage2_regen/` | `module_install.json`, `checks.json` (11.3), `env_check.json` (11.4), `stored_check_<B\|C>.json` (11.5), scratch folders of 11.4 and 11.5 |
-| `nnunet-c/test_input/<CTRL_DATASET_NAME>__final/fold_0_<subset\|all>/` | links to the stored `imagesTs` and `prevsegTs` files, the restricted `test_cases_map.json` |
-| `nnunet-c/predictions/<CTRL_DATASET_NAME>__final/fold_0_subset/`, `.../fold_0/` | the new predictions, `provenance.json`, `alignment.json`, `eval_<B\|C>_fold0.csv` |
+| `nnunet-c/test_input/<CTRL_DATASET_NAME>__best/fold_0_<subset\|all>/` | links to the stored `imagesTs` and `prevsegTs` files, the restricted `test_cases_map.json` |
+| `nnunet-c/predictions/<CTRL_DATASET_NAME>__best/fold_0_subset/`, `.../fold_0/` | the new predictions, `provenance.json`, `alignment.json`, `eval_<B\|C>_fold0.csv` |
 | beside the paper's `metrics_long.csv` | `mask_index_regenerated_fold0_<subset\|all>[_with_single_stage].json`, `metrics_long_regenerated_...csv`, `...provenance.json`, `..._summary.csv` |
 
 ## 11. Run order for sections 9 and 10
@@ -462,7 +471,7 @@ Look at: `Fast-forward` and the list of changed files. `fatal: Not possible to f
 ```bash
 git log --oneline -3
 ```
-Look at: the commit "Regenerate stage-2 predictions with checkpoint_final.pth" on top of `ddb6393`.
+Look at: the commit "Predict every stage-2 model with checkpoint_best.pth of the finished training" on top of `ddb6393`.
 
 ```bash
 source /fs5/p_masi/linz18/local_projects/CNISP/.venv/bin/activate
@@ -532,7 +541,7 @@ CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_check_stored_prediction.sh C
 ```
-Look at, each: the case (the pair with the largest slice spacing), the Dice per structure between the stored file and the new prediction, the differing voxels, and the line `REPORT (B): ...` / `REPORT (C): ...`. With 11.4 passed, a mismatch shows that the stored file came from other weights. This step stops nothing.
+Look at, each: the case (the pair with the largest slice spacing), the Dice per structure between the stored file and the new prediction, the differing voxels, and the line `REPORT (B): ...` / `REPORT (C): ...`. The new prediction uses `checkpoint_best.pth` as it is now. With 11.4 passed, a mismatch shows that the stored file came from other weights. This step stops nothing.
 
 ### 11.6 D1: derived plan and smoke test (GPU; the real results tree is not written)
 
@@ -588,7 +597,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh B 0 subset
 ```
-Look at: `environment check PASS`; `part A: no STOP for B`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `subset: 25 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `25 of 25 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0_subset/provenance.json`.
+Look at: `environment check PASS`; `part A: no STOP for B`; the `module` lines (`identical`, with SHA-256); `training ended: checkpoint_final.pth stores epoch 300 = num_epochs of debug.json` and `checkpoint ...checkpoint_best.pth: stored epoch ..., written ..., not after checkpoint_final.pth`; `subset: 25 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_best.pth` and without `--continue_prediction`; `25 of 25 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0_subset/provenance.json`.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm B --fold 0 --selection subset
@@ -598,7 +607,7 @@ Look at: the `reference (old)` line (the old predictions, or `-` with the reason
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh B 0 subset
 ```
-Look at: `complete, 25 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 25 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0_subset/eval_B_fold0.csv`.
+Look at: `complete, 25 pairs, predicted with checkpoint_best.pth as it is now`; `PASS record verified for 25 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0_subset/eval_B_fold0.csv`.
 
 ```bash
 nvidia-smi
@@ -608,7 +617,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh B 0 all
 ```
-Look at: `environment check PASS`; `part A: no STOP for B`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `all: 115 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `115 of 115 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0/provenance.json`.
+Look at: `environment check PASS`; `part A: no STOP for B`; the `module` lines (`identical`, with SHA-256); `training ended: checkpoint_final.pth stores epoch 300 = num_epochs of debug.json` and `checkpoint ...checkpoint_best.pth: stored epoch ..., written ..., not after checkpoint_final.pth`; `all: 115 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_best.pth` and without `--continue_prediction`; `115 of 115 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0/provenance.json`.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm B --fold 0 --selection all
@@ -618,7 +627,7 @@ Look at: the `reference (old)` line (the old predictions, or `-` with the reason
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh B 0 all
 ```
-Look at: `complete, 115 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 115 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0/eval_B_fold0.csv`.
+Look at: `complete, 115 pairs, predicted with checkpoint_best.pth as it is now`; `PASS record verified for 115 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0/eval_B_fold0.csv`.
 
 ### 11.9 C ("Proposed") again: the subset, then all pairs (GPU)
 
@@ -630,7 +639,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh C 0 subset
 ```
-Look at: `environment check PASS`; `part A: no STOP for C`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `subset: 25 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `25 of 25 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0_subset/provenance.json`.
+Look at: `environment check PASS`; `part A: no STOP for C`; the `module` lines (`identical`, with SHA-256); `training ended: checkpoint_final.pth stores epoch 300 = num_epochs of debug.json` and `checkpoint ...checkpoint_best.pth: stored epoch ..., written ..., not after checkpoint_final.pth`; `subset: 25 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_best.pth` and without `--continue_prediction`; `25 of 25 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0_subset/provenance.json`.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm C --fold 0 --selection subset
@@ -640,7 +649,7 @@ Look at: the `reference (old)` line (the old predictions, or `-` with the reason
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh C 0 subset
 ```
-Look at: `complete, 25 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 25 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0_subset/eval_C_fold0.csv`.
+Look at: `complete, 25 pairs, predicted with checkpoint_best.pth as it is now`; `PASS record verified for 25 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0_subset/eval_C_fold0.csv`.
 
 ```bash
 nvidia-smi
@@ -650,7 +659,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_regenerate_stage2.sh C 0 all
 ```
-Look at: `environment check PASS`; `part A: no STOP for C`; the `module` lines (`identical`, with SHA-256); `checkpoint ...checkpoint_final.pth: stored epoch 300 = num_epochs of debug.json`; `all: 115 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_final.pth` and without `--continue_prediction`; `115 of 115 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0/provenance.json`.
+Look at: `environment check PASS`; `part A: no STOP for C`; the `module` lines (`identical`, with SHA-256); `training ended: checkpoint_final.pth stores epoch 300 = num_epochs of debug.json` and `checkpoint ...checkpoint_best.pth: stored epoch ..., written ..., not after checkpoint_final.pth`; `all: 115 (case, step) pairs from 25 cases`; the `nnUNetv2_predict` line with `-chk checkpoint_best.pth` and without `--continue_prediction`; `115 of 115 predictions present`; `options recorded by nnunetv2 equal those of the original call`; `provenance -> .../fold_0/provenance.json`.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm C --fold 0 --selection all
@@ -660,7 +669,7 @@ Look at: the `reference (old)` line (the old predictions, or `-` with the reason
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_eval_regenerated.sh C 0 all
 ```
-Look at: `complete, 115 pairs, predicted with checkpoint_final.pth as it is now`; `PASS record verified for 115 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0/eval_C_fold0.csv`.
+Look at: `complete, 115 pairs, predicted with checkpoint_best.pth as it is now`; `PASS record verified for 115 predictions`; the Dice table of `eval_corrector.py`; `done: .../fold_0/eval_C_fold0.csv`.
 
 ### 11.10 D1: readouts after its training (no inference in the first block)
 
@@ -677,7 +686,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 subset
 ```
-Look at: `[select] subset: 25 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_final.pth` in the header; the `[modules]` lines; `[select] 25 of 25 predictions present`.
+Look at: `[select] subset: 25 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_best.pth` in the header; the two `[checkpoint]` lines (training ended; `checkpoint_best.pth` not after `checkpoint_final.pth`); the `[modules]` lines; `[select] 25 of 25 predictions present`.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold 0 --selection subset
@@ -697,7 +706,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 all
 ```
-Look at: `[select] all: 115 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_final.pth` in the header; the `[modules]` lines; `[select] 115 of 115 predictions present`; `provenance of ... matches; continuing` (the 25 volumes of the subset are not predicted again).
+Look at: `[select] all: 115 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_best.pth` in the header; the two `[checkpoint]` lines (training ended; `checkpoint_best.pth` not after `checkpoint_final.pth`); the `[modules]` lines; `[select] 115 of 115 predictions present`; `provenance of ... matches; continuing` (the 25 volumes of the subset are not predicted again).
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold 0 --selection all

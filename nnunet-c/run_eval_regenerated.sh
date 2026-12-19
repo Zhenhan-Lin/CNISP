@@ -8,7 +8,7 @@
 # new prediction folder (eval_<B|C>_fold<fold>.csv).
 #
 # It refuses to read a metric unless
-#   - provenance.json of the folder is complete and names checkpoint_final.pth
+#   - provenance.json of the folder is complete and names checkpoint_best.pth
 #     as it is now, for exactly the pairs of the selection;
 #   - the alignment check has a PASS record for exactly the prediction files
 #     that are in the folder now.
@@ -35,7 +35,7 @@ for f in "$R_EVAL_CSV" "${R_EVAL_CSV%.csv}_by_step.csv"; do
     [[ -e "$f" ]] && stop "$f exists: this run was evaluated before. Nothing is overwritten; move it away yourself."
 done
 
-echo "[eval-$R_CONTROL] eval_corrector.py: arm \"$R_ARM\", $SELECTION, predictions of checkpoint_final.pth"
+echo "[eval-$R_CONTROL] eval_corrector.py: arm \"$R_ARM\", $SELECTION, predictions of checkpoint_best.pth"
 echo "[eval-$R_CONTROL]   map      $R_MAP"
 echo "[eval-$R_CONTROL]   pred-dir $R_PRED_DIR"
 python3 "$HERE/diagnostics/eval_corrector.py" \

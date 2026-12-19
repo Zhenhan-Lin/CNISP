@@ -3,12 +3,12 @@
 
 Run AFTER the environment check (B0) passed. One stored test case of a stage-2
 arm ("Cascade UNet" = control B, "Proposed" = control C) is predicted again with
-``checkpoint_final.pth`` from its stored inputs and compared with the stored
+``checkpoint_best.pth`` from its stored inputs and compared with the stored
 file. With B0 passed, this environment reproduces what the final weights give;
 so a mismatch here shows that the stored file came from OTHER weights.
 
 It decides nothing and gates nothing: every stage-2 model is evaluated with
-checkpoint_final.pth, and both arms are predicted again whatever this prints.
+checkpoint_best.pth, and both arms are predicted again whatever this prints.
 It also runs when the inventory says STOP.
 
     python3 nnunet-c/diagnostics/check_stored_prediction.py plan --control B
@@ -50,11 +50,11 @@ def pick_case(pairs: Sequence[Dict], wanted: Optional[str] = None) -> Dict:
 
 def reading(ok: bool, n_diff: int) -> str:
     if ok and n_diff == 0:
-        return "the stored file is what checkpoint_final.pth gives here: it came from the final weights"
+        return "the stored file is what checkpoint_best.pth gives here: it came from these weights"
     if ok:
-        return ("the stored file agrees with checkpoint_final.pth within the tolerance of the environment "
+        return ("the stored file agrees with checkpoint_best.pth within the tolerance of the environment "
                 "check: nothing here shows other weights")
-    return ("the stored file is NOT what checkpoint_final.pth gives. With the environment check passed, "
+    return ("the stored file is NOT what checkpoint_best.pth gives. With the environment check passed, "
             "it came from other weights")
 
 
@@ -85,7 +85,7 @@ def run_plan(args) -> int:
              "SP_PREVSEG": Path(names["R_STORED_PREVSEG"]) / f"{cid}.nii.gz",
              "SP_STORED": p["pred_path"], "SP_D": env["CTRL_DATASET_ID"], "SP_C": env["CONFIGURATION"],
              "SP_TR": env["CORRECTOR_TRAINER"], "SP_P": rg.PLAN_NAME, "SP_F": args.fold,
-             "SP_CKPT": Path(names["R_FOLD_DIR"]) / rg.FINAL_CHK, "SP_OUT": record_path(control)}
+             "SP_CKPT": Path(names["R_FOLD_DIR"]) / rg.EVAL_CHK, "SP_OUT": record_path(control)}
     for k, v in lines.items():
         print(f"{k}={shlex.quote(str(v))}")
     return 0
@@ -104,12 +104,12 @@ def run_compare(args) -> int:
     print("=" * 78)
     print(f"[stored-check] control {control} (\"{rg.arm_of(control)}\"), case {args.case}")
     print(f"[stored-check] stored {args.stored}  (written {rg.fmt_t(Path(args.stored).stat().st_mtime)})")
-    print(f"[stored-check] new    {args.new}  (checkpoint_final.pth)")
+    print(f"[stored-check] new    {args.new}  (checkpoint_best.pth)")
     rg.print_compare(cmp, "  ")
     print("-" * 78)
     print(f"REPORT ({control}): {text}")
     print(f"  -> {reading(ok, cmp.get('n_diff', -1))}.")
-    print("  Report only: both arms are predicted again with checkpoint_final.pth in any case.")
+    print("  Report only: both arms are predicted again with checkpoint_best.pth in any case.")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "x") as f:
         json.dump({"control": control, "case": args.case, "stored": str(args.stored), "new": str(args.new),
@@ -130,7 +130,7 @@ def _selftest() -> int:
     except SystemExit:
         pass
     print("  ok    the case is the pair with the largest slice spacing (ties: smallest id); another one must be a pair of the table")
-    assert "final weights" in reading(True, 0) and "other weights" in reading(False, 5000)
+    assert "these weights" in reading(True, 0) and "other weights" in reading(False, 5000)
     assert "nothing here shows other weights" in reading(True, 7)
     print("  ok    identical -> final weights; within tolerance -> nothing shown; otherwise -> other weights")
     assert record_path("b").name == "stored_check_B.json" and record_path("C") != record_path("B")

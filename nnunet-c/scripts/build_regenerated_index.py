@@ -8,7 +8,7 @@ index from it:
     "nnUNet", "CNISP", "Oracle"   unchanged entries
     "Cascade UNet", "Proposed"    only pred_path changed: the same file name in
                                   the control's regenerated folder
-                                  (nnunet-c/predictions/<name>__final/fold_<f>[_subset])
+                                  (nnunet-c/predictions/<name>__best/fold_<f>[_subset])
     "Single-stage"                (--with-single-stage) the "Cascade UNet"
                                   entries with only arm and pred_path changed
 
@@ -21,7 +21,7 @@ mask_index.json and metrics_long.csv are read, never written.
 It refuses
   * an arm of B or C without a complete provenance.json, with other pairs than
     the table's, with a prediction older than its checkpoint, or whose
-    checkpoint_final.pth is no longer the file the predictions were made with;
+    checkpoint_best.pth is no longer the file the predictions were made with;
   * an arm (B, C, Single-stage) without a PASS record of the alignment check for
     exactly the prediction files that are there now.
 
@@ -146,7 +146,7 @@ def gate_arm(control: str, env: Dict[str, str], fold, selection: str, cids: Sequ
     if not prov_p.is_file():
         raise ss.Stop(f"arm {arm!r}: no {prov_p}. Its predictions were not made by "
                       f"nnunet-c/run_regenerate_stage2.sh {control} {fold} {selection}.")
-    ck = Path(names["R_FOLD_DIR"]) / rg.FINAL_CHK
+    ck = Path(names["R_FOLD_DIR"]) / rg.EVAL_CHK
     bad = rs.verify_provenance(ss.load_json(prov_p), pred, cids, ck.stat().st_mtime if ck.is_file() else None,
                                ss.sha256_file(ck) if ck.is_file() else "missing", rs.pred_mtimes(pred))
     rec_p = Path(names["R_ALIGNMENT_JSON"])
@@ -154,7 +154,7 @@ def gate_arm(control: str, env: Dict[str, str], fold, selection: str, cids: Sequ
     bad += csa.verify_record(ss.load_json(rec_p) if rec_p.is_file() else None, rec_p, sha)
     if bad:
         raise ss.Stop(f"arm {arm!r} ({pred}) is not read:\n" + "\n".join(f"      - {b}" for b in bad))
-    print(f"[table] {arm!r}: {len(cids)} pairs, provenance complete (checkpoint_final.pth as it is now), "
+    print(f"[table] {arm!r}: {len(cids)} pairs, provenance complete ({rg.EVAL_CHK} as it is now), "
           f"alignment PASS: {pred}")
     return {"file": str(prov_p), "sha256": ss.sha256_file(prov_p), "pred_dir": str(pred),
             "alignment": str(rec_p), "checkpoint_sha256": ss.load_json(prov_p)["checkpoint"]["sha256"]}
@@ -218,7 +218,7 @@ def run_build(args) -> int:
                    "selection": args.selection, "with_single_stage": bool(args.with_single_stage),
                    "paper_mask_index": str(paper_index_p), "paper_mask_index_sha256": ss.sha256_file(paper_index_p),
                    "entries_per_arm": counts, "redirected_arms": sorted(redirect), "provenance": prov,
-                   "checkpoint": rg.FINAL_CHK, "git_head": ss.git_head(),
+                   "checkpoint": rg.EVAL_CHK, "git_head": ss.git_head(),
                    "created": time.strftime("%Y-%m-%d %H:%M:%S %Z")}, f, indent=1)
     print(f"[table] entries per arm: {counts}")
     print(f"[table] index  -> {t['index']}")
@@ -260,7 +260,7 @@ def _selftest() -> int:
     arms = rg.arm_labels()
     N, B, C, K, O = (arms[k] for k in ("ARM_NNUNET", "ARM_CASCADE", "ARM_PROPOSED", "ARM_CNISP", "ARM_ORACLE"))
     old_b, old_c = Path("/x/predictions/B/fold_0"), Path("/x/predictions/C/fold_0")
-    new_b, new_c, s_dir = Path("/x/predictions/B__final/fold_0"), Path("/x/predictions/C__final/fold_0"), Path("/x/S/fold_0")
+    new_b, new_c, s_dir = Path("/x/predictions/B__best/fold_0"), Path("/x/predictions/C__best/fold_0"), Path("/x/S/fold_0")
     index = []
     for case in ("a", "b"):
         for step in (3, 6, 9):

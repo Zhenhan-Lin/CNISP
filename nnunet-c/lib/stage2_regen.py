@@ -2,7 +2,7 @@
 
 The paper's table read stage-2 predictions (arms "Cascade UNet" = control B and
 "Proposed" = control C) that were written while those models were still training.
-Both are predicted again with ``checkpoint_final.pth`` into NEW folders; the old
+Both are predicted again with ``checkpoint_best.pth`` of the finished training into NEW folders; the old
 folders, the paper's ``mask_index.json`` and ``metrics_long.csv`` are read, never
 written. The single-stage control (D1) is evaluated the same way.
 
@@ -30,9 +30,14 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from lib import single_stage as ss
 
 CONTROLS = ("B", "C")
-FINAL_CHK = "checkpoint_final.pth"          # decision 1: every stage-2 model, no selection
+FINAL_CHK = "checkpoint_final.pth"          # written once, when a training ends: the sign that it
+                                             # ended; the validation export B0 reproduces is its output
+EVAL_CHK = "checkpoint_best.pth"            # every prediction (B, C, D1) uses this one (decision of
+                                             # 2026-12-19, replacing checkpoint_final.pth). It is
+                                             # overwritten DURING a training, so it is read only after
+                                             # the training has ended: frozen_best_problems() below
 PLAN_NAME = ss.B_PLAN_NAME                   # PLAN_NAME default of run_train.sh / run_corrector_predict.sh
-NEW_SUFFIX = "__final"                       # nnunet-c/{predictions,test_input}/<CTRL_DATASET_NAME>__final
+NEW_SUFFIX = "__best"                        # nnunet-c/{predictions,test_input}/<CTRL_DATASET_NAME>__best
 RESAMPLER_FILE = "corrector_resampling.py"   # installed into nnunetv2/preprocessing/resampling/
 NEAR_DICE = 0.999                            # B0 / B1: "every structure has Dice >= 0.999"
 
@@ -101,7 +106,7 @@ def run_names(control: str, env: Dict[str, str], fold, selection: str) -> Dict[s
     pred = new_pred_dir(env, fold, selection)
     inp = new_input_dir(env, fold, selection)
     return {
-        "R_CONTROL": control, "R_ARM": arm_of(control), "R_CHK": FINAL_CHK, "R_PLAN_NAME": PLAN_NAME,
+        "R_CONTROL": control, "R_ARM": arm_of(control), "R_CHK": EVAL_CHK, "R_PLAN_NAME": PLAN_NAME,
         "R_MODEL_DIR": model_dir(env), "R_FOLD_DIR": model_dir(env) / f"fold_{fold}",
         "R_OLD_PRED_DIR": old_pred_dir(env, fold),
         "R_STORED_IMAGES": stored_input_dir(env) / "imagesTs",
@@ -399,3 +404,49 @@ def log_like_files(*roots: Path, recursive: bool = True) -> List[Path]:
         it = root.rglob("*") if recursive else root.iterdir()
         out += [p for p in it if p.is_file() and (p.suffix in (".log", ".out", ".txt", ".err") or p.name == "nohup.out")]
     return sorted(set(out))
+
+
+# ── checkpoint_best.pth is read only when it can no longer change ─────
+def frozen_best_problems(best_exists: bool, final_exists: bool, final_epoch, num_epochs,
+                         best_epoch, best_mtime: Optional[float], final_mtime: Optional[float]) -> List[str]:
+    """Why checkpoint_best.pth must not be used for a prediction (empty: it may).
+    nnU-Net overwrites it at every new best EMA pseudo Dice while a training
+    runs; the paper's old 'Cascade UNet' and 'Proposed' files were predicted from
+    it mid-training. It is frozen once checkpoint_final.pth of the full length
+    exists and is not older than it."""
+    bad: List[str] = []
+    if not best_exists:
+        bad.append(f"no {EVAL_CHK}")
+    if not final_exists:
+        bad.append(f"no {FINAL_CHK}: the training has not ended, {EVAL_CHK} can still be overwritten")
+        return bad
+    if final_epoch is None or num_epochs is None or int(final_epoch) != int(num_epochs):
+        bad.append(f"{FINAL_CHK} stores epoch {final_epoch!r}, debug.json says num_epochs {num_epochs!r}: "
+                   f"this is not a finished training of that length")
+    if best_exists:
+        if best_epoch is None or (num_epochs is not None and int(best_epoch) > int(num_epochs)):
+            bad.append(f"{EVAL_CHK} stores epoch {best_epoch!r}, not an epoch of this training")
+        if best_mtime is not None and final_mtime is not None and best_mtime > final_mtime:
+            bad.append(f"{EVAL_CHK} was written after {FINAL_CHK}: something wrote it after the training ended")
+    return bad
+
+
+def checkpoint_state(fold_dir: Path) -> Dict:
+    """Read both checkpoints of a fold (torch) and apply frozen_best_problems."""
+    import torch
+    fold_dir = Path(fold_dir)
+    best, final = fold_dir / EVAL_CHK, fold_dir / FINAL_CHK
+    dbg_p = fold_dir / "debug.json"
+    num_epochs = ss.load_json(dbg_p).get("num_epochs") if dbg_p.is_file() else None
+
+    def epoch(p):
+        return torch.load(str(p), map_location="cpu", weights_only=False).get("current_epoch") if p.is_file() else None
+    st = {"best": str(best), "final": str(final), "num_epochs_debug_json": num_epochs,
+          "best_epoch": epoch(best), "final_epoch": epoch(final),
+          "best_mtime": best.stat().st_mtime if best.is_file() else None,
+          "final_mtime": final.stat().st_mtime if final.is_file() else None,
+          "best_sha256": ss.sha256_file(best) if best.is_file() else None,
+          "final_sha256": ss.sha256_file(final) if final.is_file() else None}
+    st["problems"] = frozen_best_problems(best.is_file(), final.is_file(), st["final_epoch"], num_epochs,
+                                          st["best_epoch"], st["best_mtime"], st["final_mtime"])
+    return st

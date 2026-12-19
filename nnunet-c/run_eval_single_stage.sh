@@ -9,7 +9,7 @@
 #   1. diagnostics/eval_corrector.py with B's map restricted to the run's pairs
 #        D1's predictions -> predictions/PHOTON_CT_CORR_S_single/<selection>/eval_S_fold<fold>.csv
 #   2. side by side with B's NEW predictions of the same pairs
-#        (predictions/<B>__final/fold_<fold>[_subset]/eval_B_fold<fold>.csv,
+#        (predictions/<B>__best/fold_<fold>[_subset]/eval_B_fold<fold>.csv,
 #         written by run_eval_regenerated.sh; diagnostics/single_stage_readout.py dice).
 #
 # The paper-style table with arm "Single-stage" is built afterwards by
@@ -31,7 +31,7 @@ stop() { echo "" >&2; echo "STOP: $*" >&2; exit 2; }
 
 # Gates: the inventory's training gate, the derived plan, and the comparison
 # gate (the inventory's part on the paper's table; B's new predictions of this
-# selection complete and made by checkpoint_final.pth as it is now).
+# selection complete and made by checkpoint_best.pth as it is now).
 S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require plan --require comparison \
             --fold "$FOLD" --selection "$SELECTION")" || exit 1
 eval "$S_ENV"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerated stage-2 predictions (parts B2 and B3): control B ("Cascade UNet")
-# or C ("Proposed") predicted again with checkpoint_final.pth.
+# or C ("Proposed") predicted again with checkpoint_best.pth
+# of the finished training.
 #
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_regenerate_stage2.sh <B|C> <fold> <subset|all>
 #
@@ -9,11 +10,11 @@
 #
 # The nnUNetv2_predict call of run_corrector_predict.sh (step 4) with these
 # differences and no other:
-#     -chk checkpoint_final.pth        (not checkpoint_best.pth)
+#     -chk checkpoint_best.pth         (as the original call; now of the FINISHED training)
 #     no --continue_prediction         (the output folder must hold no prediction)
 #     -i / -prev_stage_predictions     LINKS to the control's stored imagesTs and
 #                                      prevsegTs files of the selected pairs
-#     -o                               nnunet-c/predictions/<CTRL_DATASET_NAME>__final/fold_<fold>
+#     -o                               nnunet-c/predictions/<CTRL_DATASET_NAME>__best/fold_<fold>
 #                                      (subset: fold_<fold>_subset)
 # nnUNet_compile=f, as in that call. Step size and mirroring are nnU-Net's
 # defaults, as in that call (neither is set).
@@ -23,7 +24,8 @@
 #   - before the environment check (B0) passed and part A has no STOP for the control;
 #   - when an installed runtime module or corrector_resampling.py differs from
 #     the repository's;
-#   - when checkpoint_final.pth does not store the epoch num_epochs of debug.json;
+#   - when the training has not ended (no checkpoint_final.pth storing the epoch
+#     num_epochs of debug.json, or checkpoint_best.pth newer than it);
 #   - when the output folder holds a prediction or a provenance.json.
 # provenance.json is written beside the predictions: at the start, and completed
 # after the last prediction.

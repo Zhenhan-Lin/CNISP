@@ -232,8 +232,8 @@ def run_training(args) -> int:
         print(f"  D1's {BEST} and {FINAL} hold the same weights: {'YES' if same else 'NO'}")
     print(f"  B's {BEST} and {FINAL} hold the same weights: "
           f"{'YES' if b.get('best_equals_final') else 'NO'} (inventory)")
-    print(f"  Every stage-2 model is evaluated with {FINAL}: D1's test predictions use D1's {FINAL}, B's "
-          f"new ones B's {FINAL}. No checkpoint is selected.")
+    print(f"  Every stage-2 prediction uses {BEST} of the finished training: D1's test predictions use "
+          f"D1's {BEST}, B's new ones B's {BEST}.")
 
     continued = False
     print("\n-- 4  debug.json of the D1 training against B's, key by key " + "-" * 17)

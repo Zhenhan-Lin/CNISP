@@ -20,8 +20,9 @@ Gates of ``prepare`` (each one refuses, with its reason):
     index as it is now;
   * the installed runtime modules and corrector_resampling.py are the
     repository's (their SHA-256 are recorded);
-  * checkpoint_final.pth exists and the epoch stored in it equals num_epochs of
-    the fold's debug.json;
+  * the training has ended, so checkpoint_best.pth cannot change any more:
+    checkpoint_final.pth exists, stores the epoch num_epochs of the fold's
+    debug.json, and is not older than checkpoint_best.pth;
   * the output folder holds no prediction (never --continue_prediction, never
     an old folder).
 
@@ -99,10 +100,10 @@ def options_differ(old_args: Optional[Dict], new_args: Dict) -> List[str]:
             for k in OPTION_KEYS if k in old_args and old_args.get(k) != new_args.get(k)]
 
 
-def check_epoch(stored_epoch, num_epochs) -> None:
-    if stored_epoch is None or num_epochs is None or int(stored_epoch) != int(num_epochs):
-        raise ss.Stop(f"checkpoint_final.pth stores epoch {stored_epoch!r}, debug.json says num_epochs "
-                      f"{num_epochs!r}: this is not the checkpoint of a finished training of that length")
+def check_frozen(state: Dict) -> None:
+    if state["problems"]:
+        raise ss.Stop(f"{rg.EVAL_CHK} of {Path(state['best']).parent} must not be used:\n"
+                      + "\n".join(f"      - {b}" for b in state["problems"]))
 
 
 def verify_provenance(prov: Dict, pred_dir: Path, case_ids: Sequence[str], ckpt_mtime: Optional[float] = None,
@@ -111,12 +112,12 @@ def verify_provenance(prov: Dict, pred_dir: Path, case_ids: Sequence[str], ckpt_
     bad: List[str] = []
     if prov.get("status") != "complete":
         bad.append(f"provenance.json says status {prov.get('status')!r}, not 'complete'")
-    if prov.get("checkpoint", {}).get("name") != rg.FINAL_CHK:
-        bad.append(f"it was predicted with {prov.get('checkpoint', {}).get('name')!r}, not {rg.FINAL_CHK}")
+    if prov.get("checkpoint", {}).get("name") != rg.EVAL_CHK:
+        bad.append(f"it was predicted with {prov.get('checkpoint', {}).get('name')!r}, not {rg.EVAL_CHK}")
     if sorted(prov.get("case_ids", [])) != sorted(case_ids):
         bad.append(f"its provenance lists {len(prov.get('case_ids', []))} pair(s), the selection has {len(case_ids)}")
     if ckpt_sha is not None and prov.get("checkpoint", {}).get("sha256") != ckpt_sha:
-        bad.append("checkpoint_final.pth is no longer the file the predictions were made with")
+        bad.append(f"{rg.EVAL_CHK} is no longer the file the predictions were made with")
     if pred_mtimes is not None:
         missing = sorted(c for c in case_ids if c not in pred_mtimes)
         if missing:
@@ -183,14 +184,14 @@ def run_prepare(args) -> int:
         rows = rg.check_modules(plan, env["CONFIGURATION"])
     # gate: the checkpoint
     fold_dir = Path(names["R_FOLD_DIR"])
-    ckpt = fold_dir / rg.FINAL_CHK
-    if not ckpt.is_file():
-        raise ss.Stop(f"no {ckpt}")
-    import torch
-    stored_epoch = torch.load(str(ckpt), map_location="cpu", weights_only=False).get("current_epoch")
-    dbg = ss.load_json(fold_dir / "debug.json") if (fold_dir / "debug.json").is_file() else {}
-    check_epoch(stored_epoch, dbg.get("num_epochs"))
-    say(f"checkpoint {ckpt}: stored epoch {stored_epoch} = num_epochs of debug.json")
+    ckpt = fold_dir / rg.EVAL_CHK
+    ck = rg.checkpoint_state(fold_dir)
+    check_frozen(ck)
+    stored_epoch = ck["best_epoch"]
+    dbg = {"num_epochs": ck["num_epochs_debug_json"]}
+    say(f"training ended: {rg.FINAL_CHK} stores epoch {ck['final_epoch']} = num_epochs of debug.json")
+    say(f"checkpoint {ckpt}: stored epoch {stored_epoch}, written {rg.fmt_t(ck['best_mtime'])}, "
+        f"not after {rg.FINAL_CHK} ({rg.fmt_t(ck['final_mtime'])})")
     # the pairs and the links
     selected = selected_pairs(args, control, env)
     cids = [p["case_id"] for p in selected]
@@ -212,7 +213,9 @@ def run_prepare(args) -> int:
     prov = {
         "status": "started", "control": control, "arm": names["R_ARM"], "fold": str(args.fold),
         "selection": args.selection, "n_pairs": len(cids), "case_ids": cids,
-        "checkpoint": {"name": rg.FINAL_CHK, "path": str(ckpt), "sha256": ss.sha256_file(ckpt),
+        "checkpoint": {"name": rg.EVAL_CHK, "path": str(ckpt), "sha256": ck["best_sha256"],
+                       "training_end": {"name": rg.FINAL_CHK, "sha256": ck["final_sha256"],
+                                        "stored_epoch": ck["final_epoch"], "mtime": ck["final_mtime"]},
                        "stored_epoch": int(stored_epoch), "mtime": ckpt.stat().st_mtime,
                        "mtime_text": rg.fmt_t(ckpt.stat().st_mtime), "num_epochs_debug_json": dbg.get("num_epochs")},
         "modules": [{k: r[k] for k in ("name", "kind", "installed", "installed_sha256", "repo_sha256", "state")}
@@ -285,7 +288,7 @@ def run_verify(args) -> int:
     if not prov_p.is_file():
         raise ss.Stop(f"no {prov_p}: this run was not made by nnunet-c/run_regenerate_stage2.sh")
     cids = [p["case_id"] for p in selected_pairs(args, control, env)]
-    ckpt = Path(names["R_FOLD_DIR"]) / rg.FINAL_CHK
+    ckpt = Path(names["R_FOLD_DIR"]) / rg.EVAL_CHK
     bad = verify_provenance(ss.load_json(prov_p), Path(names["R_PRED_DIR"]), cids,
                             ckpt.stat().st_mtime if ckpt.is_file() else None,
                             ss.sha256_file(ckpt) if ckpt.is_file() else "missing",
@@ -293,7 +296,7 @@ def run_verify(args) -> int:
     if bad:
         raise ss.Stop(f"{names['R_PRED_DIR']} must not be read:\n" + "\n".join(f"      - {b}" for b in bad))
     print(f"[regen-{control}] {names['R_PRED_DIR']}: complete, {len(cids)} pairs, predicted with "
-          f"{rg.FINAL_CHK} as it is now, every prediction newer than the checkpoint")
+          f"{rg.EVAL_CHK} as it is now, every prediction newer than the checkpoint")
     if args.print_names:
         for k, v in names.items():
             print(f"{k}={shlex.quote(str(v))}")
@@ -350,16 +353,24 @@ def _selftest() -> int:
     print("  ok    the options nnunetv2 records must equal the original call's; 'overwrite' is the one that "
           "must differ (True now)")
 
-    check_epoch(300, "300")
-    for bad in ((250, "300"), (None, "300"), (300, None)):
-        try:
-            check_epoch(*bad)
-            raise AssertionError(f"accepted {bad}")
-        except SystemExit:
-            pass
-    print("  ok    checkpoint_final.pth must store the epoch num_epochs of debug.json")
+    F = rg.frozen_best_problems
+    assert F(True, True, 300, "300", 300, 10.0, 10.0) == [] and F(True, True, 300, 300, 212, 5.0, 10.0) == []
+    for bad in ((True, False, None, 300, 40, 5.0, None),      # mid-training: no checkpoint_final.pth yet
+                (True, True, 250, 300, 212, 5.0, 10.0),       # final of another length
+                (True, True, 300, None, 212, 5.0, 10.0),      # no num_epochs to compare with
+                (True, True, 300, 300, 212, 11.0, 10.0),      # best written after the end of training
+                (True, True, 300, 300, None, 5.0, 10.0),      # best without a stored epoch
+                (False, True, 300, 300, None, None, 10.0)):   # no checkpoint_best.pth
+        assert F(*bad), f"accepted {bad}"
+    try:
+        check_frozen({"best": "/m/fold_0/checkpoint_best.pth", "problems": F(True, False, None, 300, 40, 5.0, None)})
+        raise AssertionError("a checkpoint_best.pth of a running training was accepted")
+    except SystemExit:
+        pass
+    print("  ok    checkpoint_best.pth is used only after the training ended (checkpoint_final.pth of the full "
+          "length exists and is not older); mid-training it is refused")
 
-    prov = {"status": "complete", "checkpoint": {"name": rg.FINAL_CHK, "sha256": "s", "mtime": 100.0},
+    prov = {"status": "complete", "checkpoint": {"name": rg.EVAL_CHK, "sha256": "s", "mtime": 100.0},
             "case_ids": ["a", "b"]}
     t = {"a": 200.0, "b": 201.0}
     assert verify_provenance(prov, Path("x"), ["a", "b"], 100.0, "s", t) == []
@@ -368,23 +379,23 @@ def _selftest() -> int:
     assert verify_provenance(prov, Path("x"), ["a", "b"], 100.0, "other", t)
     assert verify_provenance(prov, Path("x"), ["a", "b"], 100.0, "s", {"a": 200.0})
     assert any("OLDER" in b for b in verify_provenance(prov, Path("x"), ["a", "b"], 100.0, "s", {"a": 50.0, "b": 201.0}))
-    assert verify_provenance(dict(prov, checkpoint=dict(prov["checkpoint"], name="checkpoint_best.pth")),
+    assert verify_provenance(dict(prov, checkpoint=dict(prov["checkpoint"], name="checkpoint_final.pth")),
                              Path("x"), ["a", "b"], 100.0, "s", t)
-    print("  ok    a folder is read only when its provenance is complete, names checkpoint_final.pth as it is "
+    print("  ok    a folder is read only when its provenance is complete, names checkpoint_best.pth as it is "
           "now, lists exactly the selection, and no prediction is older than the checkpoint")
 
     names = rg.run_names("B", {"CTRL_DATASET_ID": "855", "CTRL_DATASET_NAME": "X_B", "CONFIGURATION": "3d_fullres",
                                "CORRECTOR_TRAINER": "T"}, 0, "subset") if os.environ.get("nnUNet_results") else None
     env = {"CTRL_DATASET_NAME": "X_B"}
     a, b = rg.new_pred_dir(env, 0, "all"), rg.new_pred_dir(env, 0, "subset")
-    assert a.name == "fold_0" and b.name == "fold_0_subset" and a.parent.name == "X_B__final" == b.parent.name
+    assert a.name == "fold_0" and b.name == "fold_0_subset" and a.parent.name == "X_B__best" == b.parent.name
     assert rg.old_pred_dir(env, 0).parent.name == "X_B" and rg.old_pred_dir(env, 0) not in (a, b)
-    assert rg.new_input_dir(env, 0, "subset").parent.name == "X_B__final"
+    assert rg.new_input_dir(env, 0, "subset").parent.name == "X_B__best"
     t1, t2 = rg.table_names("/p/e/metrics_long.csv", 0, "all", False), rg.table_names("/p/e/metrics_long.csv", 0, "all", True)
     assert {t1["csv"].name, t2["csv"].name, t1["index"].name} & {"metrics_long.csv", "mask_index.json"} == set()
     assert t1["csv"] != t2["csv"] and str(t1["csv"].parent) == "/p/e"
     del names
-    print("  ok    new predictions go to <name>__final/fold_<f> (subset: fold_<f>_subset), never into the old "
+    print("  ok    new predictions go to <name>__best/fold_<f> (subset: fold_<f>_subset), never into the old "
           "folder; the new table never carries the paper's file names")
     print("REGENERATE STAGE-2 SELF-TEST PASSED")
     return 0
@@ -392,7 +403,9 @@ def _selftest() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", nargs="?", choices=("prepare", "finish", "verify"))
+    ap.add_argument("what", nargs="?", choices=("prepare", "finish", "verify", "checkpoint"))
+    ap.add_argument("--fold-dir", default=None, help="checkpoint: a fold folder; exit 1 when its "
+                    "checkpoint_best.pth must not be used yet")
     ap.add_argument("--control", choices=("B", "C", "b", "c"))
     ap.add_argument("--fold", default="0")
     ap.add_argument("--selection", choices=ss.SELECTIONS)
@@ -404,6 +417,16 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return _selftest()
+    if args.what == "checkpoint":
+        if not args.fold_dir:
+            ap.error("checkpoint needs --fold-dir")
+        st = rg.checkpoint_state(Path(args.fold_dir))
+        check_frozen(st)
+        same = "the same file content" if st["best_sha256"] == st["final_sha256"] else "another file"
+        print(f"[checkpoint] training ended: {rg.FINAL_CHK} stores epoch {st['final_epoch']} = num_epochs of debug.json")
+        print(f"[checkpoint] {st['best']}: stored epoch {st['best_epoch']}, written "
+              f"{rg.fmt_t(st['best_mtime'])}, not after {rg.FINAL_CHK} ({same} as {rg.FINAL_CHK})")
+        return 0
     if not (args.what and args.control and args.selection):
         ap.error("say prepare|finish|verify with --control and --selection")
     return {"prepare": run_prepare, "finish": run_finish, "verify": run_verify}[args.what](args)

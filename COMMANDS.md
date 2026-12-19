@@ -180,7 +180,7 @@ Key comparison outputs (repo-level `comparison/`):
 
 D1: one nnU-Net from the degraded CT to the reference segmentation; everything else
 is arm B's. Regeneration: B ("Cascade UNet") and C ("Proposed") predicted again with
-`checkpoint_final.pth`, and a new table beside the paper's. What each is:
+`checkpoint_best.pth` of the finished training, and a new table beside the paper's. What each is:
 **`RUNBOOK.md` sections 9 and 10**. Every command for the GPU box, in order and with
 what to look at in its output: **`RUNBOOK.md` section 11**.
 

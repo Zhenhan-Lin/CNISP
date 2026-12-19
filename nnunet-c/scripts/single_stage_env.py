@@ -10,7 +10,7 @@ Nothing is restated here:
   * what B's run recorded (fold, epochs, LR, strata, stratified batching, the
     prior-augmentation knobs) comes from B's debug.json through the inventory.
 
-Every D1 model is evaluated with checkpoint_final.pth; there is no checkpoint
+Every D1 model is evaluated with checkpoint_best.pth of its finished training; no other checkpoint
 rule and no sensitivity run.
 
 Gates (``--require``, repeatable; ``inventory`` always applies):
@@ -27,7 +27,7 @@ Gates (``--require``, repeatable; ``inventory`` always applies):
                 trainer file and this Dataset835 checkpoint
     comparison  the comparison gate: the inventory's part on the paper's table
                 (A6) passed, and B's NEW predictions of this fold and selection
-                are complete (provenance.json, checkpoint_final.pth as it is now)
+                are complete (provenance.json, checkpoint_best.pth as it is now)
 
 The training gate is inventory + env + modules + plan + smoke. Every step that
 compares D1 with B asks for ``comparison`` too.
@@ -153,7 +153,7 @@ class _stdout_to_stderr:
 
 def gate_comparison(inv_path: Path, env: Dict[str, str], fold, selection: str, mask_index) -> Dict:
     """B's new predictions of this selection are there, complete, and made by
-    checkpoint_final.pth as it is now (scripts/regenerate_stage2.py: one copy)."""
+    checkpoint_best.pth as it is now (scripts/regenerate_stage2.py: one copy)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import regenerate_stage2 as rs
     ss.load_inventory(inv_path, comparison=True)
@@ -164,7 +164,7 @@ def gate_comparison(inv_path: Path, env: Dict[str, str], fold, selection: str, m
                       f"waits for them:  bash nnunet-c/run_regenerate_stage2.sh B {fold} {selection}")
     cids = [p["case_id"] for p in rs.sel.select_pairs(
         rg.stage2_pairs(ss.load_json(mask_index), ss.B_CONTROL, env, fold), selection)]
-    ckpt = Path(names["R_FOLD_DIR"]) / rg.FINAL_CHK
+    ckpt = Path(names["R_FOLD_DIR"]) / rg.EVAL_CHK
     bad = rs.verify_provenance(ss.load_json(prov_p), Path(names["R_PRED_DIR"]), cids,
                                ckpt.stat().st_mtime if ckpt.is_file() else None,
                                ss.sha256_file(ckpt) if ckpt.is_file() else "missing",
@@ -349,7 +349,7 @@ def _selftest() -> int:
     # test-run names
     a = ss.run_names(0, "subset")
     b2 = ss.run_names(0, "all")
-    assert a["S_CHK"] == b2["S_CHK"] == "checkpoint_final.pth"
+    assert a["S_CHK"] == b2["S_CHK"] == "checkpoint_best.pth"
     assert a["S_PRED_DIR"] == b2["S_PRED_DIR"] and a["S_PRED_DIR"].name == "fold_0"
     assert a["S_EVAL_CSV"].name == "eval_S_fold0.csv"
     assert all(a[k] != b2[k] for k in a if k not in ("S_PRED_DIR", "S_CHK")), "subset and all share an output"
@@ -358,7 +358,7 @@ def _selftest() -> int:
         raise AssertionError("accepted an unknown selection")
     except SystemExit:
         pass
-    print("  ok    test-run names: always checkpoint_final.pth; subset and all share only the "
+    print("  ok    test-run names: always checkpoint_best.pth; subset and all share only the "
           "prediction folder")
     # the two gates of the inventory are separate
     import json

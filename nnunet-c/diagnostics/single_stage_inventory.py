@@ -18,7 +18,7 @@ files are never written), prints a report, and writes
       scan counts in plain words.
   A4  starting weights: Dataset835 fold-2 checkpoint vs the adapted checkpoint.
   A5  (listing only) test inputs / predictions of B and RUNBOOK Stage-7 artefacts.
-      Report only: B is predicted again with checkpoint_final.pth (the one-case
+      Report only: B is predicted again with checkpoint_best.pth (the one-case
       re-prediction is nnunet-c/run_check_stored_prediction.sh).
   A6  the paper's table: mask_index.json / metrics_long.csv, the (case, step) pairs
       of arm "Cascade UNet", three of them recomputed with build_metrics.py.
@@ -1157,7 +1157,8 @@ def a5_listing(rep: Report, b_test_dir: Path, b_pred_dir: Path, fold_dir: Path,
         rep.ok("no Stage-7 selection artefact: no sign that a checkpoint was chosen with the test inputs")
     else:
         rep.note("A5", "Stage-7 selection artefacts exist (listed above). No checkpoint is selected "
-                       "any more: every stage-2 model is evaluated with checkpoint_final.pth.")
+                       "with the test inputs: every stage-2 prediction uses checkpoint_best.pth of the "
+                       "finished training.")
     return out
 
 

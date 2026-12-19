@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stored-prediction check (B1), report only: one stored test case of a stage-2
-# arm predicted again with checkpoint_final.pth and compared with the stored file.
+# arm predicted again with checkpoint_best.pth and compared with the stored file.
 #
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_check_stored_prediction.sh <B|C>
 #
@@ -41,7 +41,7 @@ echo "[stored-check] GPU     CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES   nnUNet
 echo "================================================================"
 nnUNetv2_predict \
     -i "$SCRATCH/imagesTs" -o "$SCRATCH/pred" \
-    -d "$SP_D" -c "$SP_C" -tr "$SP_TR" -p "$SP_P" -f "$SP_F" -chk checkpoint_final.pth \
+    -d "$SP_D" -c "$SP_C" -tr "$SP_TR" -p "$SP_P" -f "$SP_F" -chk checkpoint_best.pth \
     -prev_stage_predictions "$SCRATCH/prevsegTs"
 
 python3 "$HERE/diagnostics/check_stored_prediction.py" compare --control "$CONTROL" \

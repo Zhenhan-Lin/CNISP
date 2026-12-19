@@ -3,7 +3,7 @@
 
 Reads the new CSV that nnunet-c/run_build_regenerated_table.sh wrote beside the
 paper's metrics_long.csv ("nnUNet", "CNISP", "Oracle" unchanged; "Cascade UNet"
-and "Proposed" predicted again with checkpoint_final.pth; "Single-stage" when it
+and "Proposed" predicted again with checkpoint_best.pth; "Single-stage" when it
 is in the table) and, for the old-against-new part only, the paper's
 metrics_long.csv (read, never written).
 
@@ -249,7 +249,7 @@ def old_new(out: Out, new_df, paper_df, arm: str, structures: Sequence[str]) -> 
     wide, sp = H.obs_table(both, [n_name, o_name], "dice", structures)
     n_old = len(H.pairs_of(both, o_name, structures))
     n_new = len(H.pairs_of(both, n_name, structures))
-    out.p(f"\n {arm!r}: new (checkpoint_final.pth) - old (the paper's table). pairs: old {n_old}, new {n_new}, "
+    out.p(f"\n {arm!r}: new (checkpoint_best.pth) - old (the paper's table). pairs: old {n_old}, new {n_new}, "
           f"both {len(wide)}")
     if not len(wide):
         raise ss.Stop(f"arm {arm!r}: the old and the new table share no (case, step) pair")
@@ -294,7 +294,7 @@ def report(new_df, paper_df, mode: str, expect_subjects: Optional[int], printer=
     unit = H.assert_one_scan_each(sorted(set(new_df[new_df["arm"] == U]["case"])), expect_subjects)
     out.p("=" * 112)
     out.p(f"Regenerated comparison, mode {mode!r}; arms {have}")
-    out.p(f"  U-CRC = {U!r}, C-CRC = {C!r}, baseline = {N!r}; {U!r} and {C!r} predicted with checkpoint_final.pth")
+    out.p(f"  U-CRC = {U!r}, C-CRC = {C!r}, baseline = {N!r}; {U!r} and {C!r} predicted with checkpoint_best.pth")
     out.p(f"  unit: the test subject: {unit}; macro Dice: unweighted mean of {', '.join(structures)}")
     out.p(f"  bootstrap: {H.N_BOOT} resamples of subjects, seed {H.SEED}, percentile interval; diff = first - second")
     out.p("  (case, step) pairs per arm: "
