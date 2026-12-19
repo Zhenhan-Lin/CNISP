@@ -6,7 +6,7 @@ Reads ONE table: the new CSV of the regenerated comparison
 (metrics_long_regenerated_fold<f>_<selection>_with_single_stage.csv, written
 beside the paper's metrics_long.csv by nnunet-c/run_build_regenerated_table.sh).
 It holds "nnUNet" (unchanged), "Cascade UNet" (B predicted again with
-checkpoint_best.pth) and "Single-stage" (D1, checkpoint_best.pth). The
+checkpoint_best.pth = its last-epoch weights) and "Single-stage" (D1, checkpoint_final.pth). The
 paper's metrics_long.csv is not read here.
 
 Definitions (fixed before any single-stage test number existed)
@@ -311,7 +311,7 @@ def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int],
     subj_b_above = {c for (c, _), v in b_sp.items() if v > ENDPOINT_MM}
 
     out("=" * 100)
-    out(f"Two-stage ({B!r}) against the single-stage control ({S!r}); both with checkpoint_best.pth")
+    out(f"Two-stage ({B!r}) against the single-stage control ({S!r}); both with the weights at the end of training")
     out(f"  unit: the test subject (= case): {unit}")
     out(f"  observation: one (case, step), mode {mode!r}; macro Dice: unweighted mean of {', '.join(structures)}")
     out(f"  slice spacing: eff_res rounded to {ss.SLICE_SPACING_DECIMALS} decimals")

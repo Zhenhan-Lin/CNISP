@@ -312,9 +312,9 @@ this text: the Dataset835 fold-2 starting weights, the preprocessed arrays and
 step-stratified batches, `nnUNet_compile=f`, the stored test inputs, the evaluation
 code.
 
-- **Checkpoint.** D1 is evaluated with `checkpoint_best.pth` of its finished
-  training, as B and C are (section 10), and only once `checkpoint_final.pth`
-  exists. There is no sensitivity run.
+- **Checkpoint.** D1 is evaluated with `checkpoint_final.pth`: the weights at the
+  end of training, as for every other arm (section 10, decision 1). No checkpoint
+  is selected; there is no sensitivity run.
 - **Two gates.** *Training gate*: the inventory's facts and A1 to A4, the
   environment check (11.4) and the smoke test (11.6). D1 may train as soon as these
   pass. *Comparison gate*: the inventory's A6 (the paper's table) and the new
@@ -360,16 +360,17 @@ training (B: 2026-07-16 12:25 to 2026-07-17 11:05; C: 2026-07-16 09:01 to
 finished.
 
 **Decisions.**
-1. Every stage-2 prediction uses `checkpoint_best.pth`: B, C and D1 (decision of
-   2026-12-19; until then it was `checkpoint_final.pth`). It is the checkpoint
-   `run_corrector_predict.sh` names by default, and nnU-Net overwrites it while a
-   training runs, which is how the paper's files came from mid-training weights.
-   So it is read only after the training ended: `checkpoint_final.pth` must exist,
-   store the epoch `num_epochs` of `debug.json` and not be older than it. For B and
-   C both files hold the same weights (epoch 300); for D1 they may differ. The
-   "nnUNet" arm was predicted with `checkpoint_final.pth` of Dataset835 fold 2 and
-   stays as it is. The environment check (11.4) keeps `checkpoint_final.pth`: the
-   validation export it reproduces was written with the final weights.
+1. Every arm is evaluated with the weights at the end of its training (decisions of
+   2026-12-19). B and C are predicted with `checkpoint_best.pth`, which for both
+   stores epoch 300 and was written seconds before `checkpoint_final.pth`: the same
+   weights. nnU-Net overwrites that file while a training runs, which is how the
+   paper's files came from mid-training weights (epoch 162 for B, epoch 13 for C),
+   so the launcher reads it only after the training ended: `checkpoint_final.pth`
+   must exist, store the epoch `num_epochs` of `debug.json` and not be older than
+   it. D1 is predicted with `checkpoint_final.pth`. The "nnUNet" arm was predicted
+   with `checkpoint_final.pth` of Dataset835 fold 2 and stays as it is. The
+   environment check (11.4) uses `checkpoint_final.pth`: the validation export it
+   reproduces was written with the final weights.
 2. B and C are both predicted again. "nnUNet", "CNISP" and "Oracle" stay as they
    are. The old prediction folders stay on disk unchanged.
 3. Training and prediction run on masi-55 with this `.venv`; host, GPU, nnunetv2 and
@@ -471,7 +472,7 @@ Look at: `Fast-forward` and the list of changed files. `fatal: Not possible to f
 ```bash
 git log --oneline -3
 ```
-Look at: the commit "Predict every stage-2 model with checkpoint_best.pth of the finished training" on top of `ddb6393`.
+Look at: the commit "Single-stage control: predict with checkpoint_final.pth" on top of `a69746f`.
 
 ```bash
 source /fs5/p_masi/linz18/local_projects/CNISP/.venv/bin/activate
@@ -686,7 +687,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 subset
 ```
-Look at: `[select] subset: 25 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_best.pth` in the header; the two `[checkpoint]` lines (training ended; `checkpoint_best.pth` not after `checkpoint_final.pth`); the `[modules]` lines; `[select] 25 of 25 predictions present`.
+Look at: `[select] subset: 25 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_final.pth` in the header; the `[checkpoint]` line (`checkpoint_final.pth` stores the epoch `num_epochs` of `debug.json`); the `[modules]` lines; `[select] 25 of 25 predictions present`.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold 0 --selection subset
@@ -706,7 +707,7 @@ Look at: a GPU with no process on it; its index replaces `<gpu>` in the next blo
 ```bash
 CUDA_VISIBLE_DEVICES=<gpu> bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_predict_single_stage.sh 0 all
 ```
-Look at: `[select] all: 115 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_best.pth` in the header; the two `[checkpoint]` lines (training ended; `checkpoint_best.pth` not after `checkpoint_final.pth`); the `[modules]` lines; `[select] 115 of 115 predictions present`; `provenance of ... matches; continuing` (the 25 volumes of the subset are not predicted again).
+Look at: `[select] all: 115 (case, step) pairs from 25 cases`; `checkpoint=checkpoint_final.pth` in the header; the `[checkpoint]` line (`checkpoint_final.pth` stores the epoch `num_epochs` of `debug.json`); the `[modules]` lines; `[select] 115 of 115 predictions present`; `provenance of ... matches; continuing` (the 25 volumes of the subset are not predicted again).
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold 0 --selection all

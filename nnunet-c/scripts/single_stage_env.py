@@ -10,7 +10,7 @@ Nothing is restated here:
   * what B's run recorded (fold, epochs, LR, strata, stratified batching, the
     prior-augmentation knobs) comes from B's debug.json through the inventory.
 
-Every D1 model is evaluated with checkpoint_best.pth of its finished training; no other checkpoint
+Every D1 model is evaluated with checkpoint_final.pth (the weights at the end of training); no other checkpoint
 rule and no sensitivity run.
 
 Gates (``--require``, repeatable; ``inventory`` always applies):
@@ -349,7 +349,7 @@ def _selftest() -> int:
     # test-run names
     a = ss.run_names(0, "subset")
     b2 = ss.run_names(0, "all")
-    assert a["S_CHK"] == b2["S_CHK"] == "checkpoint_best.pth"
+    assert a["S_CHK"] == b2["S_CHK"] == "checkpoint_final.pth"
     assert a["S_PRED_DIR"] == b2["S_PRED_DIR"] and a["S_PRED_DIR"].name == "fold_0"
     assert a["S_EVAL_CSV"].name == "eval_S_fold0.csv"
     assert all(a[k] != b2[k] for k in a if k not in ("S_PRED_DIR", "S_CHK")), "subset and all share an output"
@@ -358,7 +358,7 @@ def _selftest() -> int:
         raise AssertionError("accepted an unknown selection")
     except SystemExit:
         pass
-    print("  ok    test-run names: always checkpoint_best.pth; subset and all share only the "
+    print("  ok    test-run names: always checkpoint_final.pth; subset and all share only the "
           "prediction folder")
     # the two gates of the inventory are separate
     import json

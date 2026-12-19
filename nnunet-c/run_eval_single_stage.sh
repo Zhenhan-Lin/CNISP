@@ -37,7 +37,7 @@ S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require plan --require co
 eval "$S_ENV"
 
 echo "================================================================"
-echo "[eval-S] fold=$FOLD selection=$SELECTION checkpoint=$S_CHK (both arms)"
+echo "[eval-S] fold=$FOLD selection=$SELECTION checkpoint=$S_CHK (D1; B's new predictions: checkpoint_best.pth, its last-epoch weights)"
 echo "[eval-S] D1 predictions:    $S_PRED_DIR"
 echo "[eval-S] B new predictions: $B_NEW_PRED_DIR   (read only)"
 echo "================================================================"

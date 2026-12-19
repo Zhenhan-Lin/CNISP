@@ -235,13 +235,15 @@ def paper_arms() -> Dict[str, str]:
     return out
 
 
-S_CHK = "checkpoint_best.pth"                  # as B and C (lib/stage2_regen.EVAL_CHK); read only after
-                                               # the training ended (checkpoint_final.pth exists)
+S_CHK = "checkpoint_final.pth"                 # the weights at the end of training, as every other arm:
+                                               # "nnUNet" was predicted with checkpoint_final.pth, and the
+                                               # checkpoint_best.pth B and C are predicted with holds their
+                                               # epoch-300 weights (decision of 2026-12-19)
 
 
 def run_names(fold, selection: str) -> Dict[str, object]:
     """Every place one D1 test run (fold, selection) reads or writes. The
-    checkpoint is always checkpoint_best.pth of the finished training. The paper-style table of D1 is not
+    checkpoint is always checkpoint_final.pth. The paper-style table of D1 is not
     here: it is the new CSV of lib.stage2_regen.table_names(with_single_stage=True)."""
     if selection not in SELECTIONS:
         raise Stop(f"selection must be one of {SELECTIONS}, not {selection!r}")

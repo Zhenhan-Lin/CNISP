@@ -404,6 +404,7 @@ def _selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", nargs="?", choices=("prepare", "finish", "verify", "checkpoint"))
+    ap.add_argument("--use", choices=("best", "final"), default="best", help="checkpoint: which file is to be used")
     ap.add_argument("--fold-dir", default=None, help="checkpoint: a fold folder; exit 1 when its "
                     "checkpoint_best.pth must not be used yet")
     ap.add_argument("--control", choices=("B", "C", "b", "c"))
@@ -421,6 +422,17 @@ def main() -> int:
         if not args.fold_dir:
             ap.error("checkpoint needs --fold-dir")
         st = rg.checkpoint_state(Path(args.fold_dir))
+        if args.use == "final":      # D1: only that the training ended with the full length
+            st["problems"] = rg.frozen_best_problems(True, st["final_epoch"] is not None, st["final_epoch"],
+                                                     st["num_epochs_debug_json"], 0, None, None)
+            if st["problems"]:
+                raise ss.Stop(f"{rg.FINAL_CHK} of {args.fold_dir} must not be used:\n"
+                              + "\n".join(f"      - {b}" for b in st["problems"]))
+            print(f"[checkpoint] {st['final']}: stored epoch {st['final_epoch']} = num_epochs of debug.json, "
+                  f"written {rg.fmt_t(st['final_mtime'])}")
+            if st["best_epoch"] is not None:
+                print(f"[checkpoint] for reading: {rg.EVAL_CHK} of this fold stores epoch {st['best_epoch']}")
+            return 0
         check_frozen(st)
         same = "the same file content" if st["best_sha256"] == st["final_sha256"] else "another file"
         print(f"[checkpoint] training ended: {rg.FINAL_CHK} stores epoch {st['final_epoch']} = num_epochs of debug.json")
