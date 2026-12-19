@@ -56,4 +56,6 @@ metrics_long_single_stage_*.csv
 nnunet-c/staging/_stage2_regen/
 mask_index_regenerated_*.json
 metrics_long_regenerated_*
+# Real thick/thin pairs (E1a): the pair list (data) and every result written on the GPU box
+nnunet-c/real_pairs/
 simulation/evaluation/__pycache__

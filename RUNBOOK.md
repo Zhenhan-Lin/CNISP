@@ -759,3 +759,175 @@ Look at: `25 subjects, one scan each`; the pair counts; the `primary endpoint` l
 python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/regenerated_summary.py --fold 0 --selection all --with-single-stage
 ```
 Look at: as the summary above, with 'Single-stage' among the arms of the per-arm blocks.
+
+## 12. Real thick/thin pairs (E1a)
+
+**What it is.** Checks of every pair of the pair list of real same-session thick
+and thin CT series, and the tables from which the pairs are chosen. E1a makes no
+selection and drops nothing. It is read only: no prediction, no image written
+anywhere, nothing written under `/nfs/masi`. Everything it writes goes to
+`nnunet-c/real_pairs/`, which git ignores (the pair list itself is data and is
+never committed).
+
+**Where the code is.** `nnunet-c/lib/real_pairs.py` holds the names, the
+thresholds, the counts of the task text, the rules as data and the pure logic.
+Five scripts in `nnunet-c/diagnostics/` use it, one per step:
+`real_pairs_csv_check.py`, `real_pairs_inventory.py` (part A),
+`real_pairs_alignment.py` (part B6), `real_pairs_overlap.py` (part C) and
+`real_pairs_tables.py` (flags of part B, tables of part D). Each has a
+`--self-test`.
+
+**Rules.** Every rule that marks a pair is data in `real_pairs.py` and is printed
+by the steps that apply it, before their result. In the order of application:
+B1 (projection or rendering), B2 (Valsalva, CT venography), B3 (note: fewer than
+20 slices), B4 (thick slices above 6.0 mm), ISO (thin reference near-isotropic:
+`thin_plane` iso and thin slice at most 0.75 mm), B6 (moved), C (the patient has
+a scan in Dataset835, among the stage-2 scans of Dataset855/845, or in the CNISP
+pool of `orbital_ad_v6_5_gt`, in either split). `eligible` has three values:
+`yes`, `no` (with the first rule that marks the pair) and `undetermined` (no rule
+marks the pair, but one could not be decided). An undetermined pair is never
+counted as eligible. B5a to B5g are reported and decide nothing.
+
+**STOP.** S1 a path that cannot be read; S2 and S3 a header that disagrees with
+the CSV by more than 0.05 mm (slice spacing, in-plane voxel); S4 the note and the
+header disagree on "fewer than 20 slices"; S5 no mapping from case identifiers to
+PHOTON patients for a training set; S6 a pair whose alignment could not be
+computed. Where the header and the CSV decide B4 or ISO differently, that rule
+is undetermined for the pair; where they give another bin, the pair stays in the
+bin of the CSV and `bin_by_header` holds the other. A step with STOP items still
+writes its result, prints every item and ends with exit code 2.
+
+**Alignment (B6).** World coordinates are those of the NIfTI affine (RAS+ mm),
+used in full, so a gantry tilt stored as a sheared affine is honoured. The thick
+series stays on its own slices (in-plane samples of at most 2 mm; nothing is
+interpolated between slices). The thin series is given the slice profile of the
+thick one and put on a 1 mm grid. SimpleITK then finds the rigid transform
+(correlation over every sample; gradient descent, then Powell with B-spline
+interpolation). `moved` = translation above 1.0 mm or rotation above 1.0 degree;
+numbers are thick minus thin, the rotation about the centre of the common box.
+The bone centroids (HU > 300, inside the box both series cover) are reported and
+decide nothing. `B6_borderline` marks a result within 0.1 mm or 0.1 degree of a
+threshold, the accuracy the self-test requires on its phantoms.
+
+**Overlap (C).** Case names are read with the parsers of `statistics/`; no
+second copy of a naming rule exists. Two gates: G1, every series of the pair list
+is read as the patient and session the CSV names; G2, every case name of a set is
+read. A set that fails a gate is `STOP` and its overlap is undetermined, never
+"none". No file of the repository maps an atlas case (`atlas_<file stem>`) to a
+PHOTON patient: a set that holds atlas cases leaves rule C undetermined for every
+patient who is not found in it by name, unless you state that the atlas subjects
+are not PHOTON patients (12.6).
+
+| File in `nnunet-c/real_pairs/` | What |
+|---|---|
+| `PHOTON_same_session_thick_thin_CT_LOCAL.csv` | the pair list (yours) |
+| `series_inventory.csv` | part A: one row per distinct `thick_path` and `thin_path` |
+| `alignment/<pair_id>.json`, `alignment.log` | part B6: one record per pair, and the log of the run |
+| `overlap.json`, `overlap_patients.csv`, `overlap_series.csv` | part C |
+| `pairs_all.csv` | part D: one row per pair |
+
+### 12.1 Shell, branch, environment
+
+```bash
+cd /fs5/p_masi/linz18/local_projects/CNISP
+```
+```bash
+git bundle verify <bundle>
+```
+Look at: `<bundle> is okay`.
+
+```bash
+git fetch <bundle> claude/serene-pascal-6ccpux
+```
+```bash
+git merge --ff-only FETCH_HEAD
+```
+Look at: `Fast-forward`, with `nnunet-c/lib/real_pairs.py` and five `nnunet-c/diagnostics/real_pairs_*.py` among the files.
+
+```bash
+source /fs5/p_masi/linz18/local_projects/CNISP/.venv/bin/activate
+```
+```bash
+export nnUNet_raw=/fs5/p_masi/linz18/EyeSegmentation/nnUNet_raw
+```
+```bash
+export nnUNet_preprocessed=/fs5/p_masi/linz18/EyeSegmentation/nnUNet_preprocessed
+```
+```bash
+export nnUNet_results=/fs5/p_masi/linz18/EyeSegmentation/nnUNet_results
+```
+Look at: nothing is printed. 12.5 needs the three exports; the other steps need only the environment.
+
+```bash
+ls -l /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/PHOTON_same_session_thick_thin_CT_LOCAL.csv
+```
+Look at: the pair list is there.
+
+### 12.2 The pair list alone (reads only the CSV, writes nothing)
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_csv_check.py
+```
+Look at: the rules; every line of `Counts of the task text`, `Descriptions` and `D5` ends in `ok` (`DIFFERENT` is a STOP); the pairs B1 to B4 mark, with the label that marks them; the value tables behind the bins and the thin reference; `G1 ... 398 of 398 -> PASS`; last line `CSV CHECK: PASS`.
+
+### 12.3 Part A: header and sidecar of every series (reads headers and `.json` sidecars)
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_inventory.py
+```
+Look at: `[series] thick: 146 distinct paths` and `thin: 169 distinct paths`, with how many exist, are read and have a sidecar; `S1. Paths that do not exist or cannot be read: 0`; `A3 / S2` with the table of the series whose measured slice spacing differs from the CSV; `S3`; the geometry block (slice axis, orientation codes, tilted or oblique series, qform against sform); the sidecar block (fields found, and the keys the sidecars do have when a field of the task text is in none). Last line `SERIES INVENTORY: written, every path was read and every header agrees with the CSV`, or `written, with STOP items` above which every STOP is listed.
+
+### 12.4 Part B6: alignment of every pair (reads the voxels; no GPU)
+
+One pair first, in the foreground. `<pair_id>` is any `pair_id` of the CSV:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_alignment.py --only <pair_id>
+```
+Look at: the rule B6 as applied; one line `[align] 1/1 <pair_id> (new): not moved` or `MOVED`, with translation, rotation, bone centroids, the correlation before and after, and the thick slices in common; `NOT COMPUTED: <reason>` instead is a STOP item (S6).
+
+Then all pairs. Records that exist are kept, so the same command continues an interrupted run. `--threads` is the number of CPU threads of the registration (default 4):
+
+```bash
+nohup python3 -u /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_alignment.py --threads 4 > /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/alignment.log 2>&1 &
+```
+```bash
+tail -f /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/alignment.log
+```
+Look at: one line per pair, `[align] i/199 <pair_id> (new|kept): ...`; after the last pair the table of minimum, quartiles and maximum of translation, rotation, largest displacement, bone centroid difference and correlation; the list of the moved pairs; the notes; the pairs that were not computed; last line `ALIGNMENT: every pair has a record` or `ALIGNMENT: records written, with STOP items`.
+
+### 12.5 Part C: overlap with training and test data (reads case lists, splits and headers)
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py
+```
+Look at: where a mapping was looked for; `G1 ... 398 of 398`; for each of `C1 stage 1`, `C2 stage 2`, `C3 CNISP` and `C4 test subjects` the files read, the counts (for stage 2: 67 scans of 46 subjects, the same scans in Dataset855 and Dataset845; for CNISP: the pool, the split computed again and the split line of the training log), the atlas cases without a mapping, and the table of the patients of the pair list with a scan in the set (split, the pair whose thick or thin series the scan is, the file check). Then the summary table and every STOP. Last line `OVERLAP: every set was read and mapped` or `OVERLAP: written, with STOP items`.
+
+### 12.6 Parts B and D: the flags of every pair and the tables (reads the results of 12.3 to 12.5)
+
+Run ONE of the two blocks. The first makes no statement about atlas cases:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py
+```
+
+The second is for the case that 12.5 printed `atlas cases ... have no mapping to PHOTON patients` for a set AND you state that the atlas subjects are not PHOTON patients. The statement is printed and written to `pairs_all.csv`:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py --atlas-cases-are-not-photon
+```
+Look at: the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV labels; `B5.` the report flags; `B6.` the moved and the borderline pairs with their numbers; `C.` the overlap per set; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application; `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
+
+`pairs_all.csv` is not overwritten. To make the tables again with the other block, move the first file away:
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/pairs_all.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/pairs_all_first.csv
+```
+
+### 12.7 What I need back
+
+The printed output of 12.2, 12.3, 12.5 and 12.6, and the end of the alignment log:
+
+```bash
+tail -n 120 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/alignment.log
+```

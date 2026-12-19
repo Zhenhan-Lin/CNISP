@@ -206,6 +206,25 @@ python3 simulation/evaluation/regenerated_summary.py --self-test
 
 ---
 
+## Real thick/thin pairs (E1a)
+
+Checks of every pair of the pair list of real same-session thick and thin CT
+series, and the tables from which the pairs are chosen: read only, no prediction,
+no image written, no selection. What each step does, and every command for the GPU
+box with what to look at in its output: **`RUNBOOK.md` section 12**.
+
+The pure-logic checks run anywhere (numpy, nibabel, pandas, scipy). The alignment
+check registers eleven synthetic pairs and needs SimpleITK as well:
+```bash
+python3 nnunet-c/diagnostics/real_pairs_csv_check.py --self-test
+python3 nnunet-c/diagnostics/real_pairs_inventory.py --self-test
+python3 nnunet-c/diagnostics/real_pairs_overlap.py --self-test
+python3 nnunet-c/diagnostics/real_pairs_tables.py --self-test
+python3 nnunet-c/diagnostics/real_pairs_alignment.py --self-test
+```
+
+---
+
 ## Troubleshooting
 
 `RuntimeError: More than one dataset name found for dataset id NNN` — a duplicate
