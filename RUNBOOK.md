@@ -417,7 +417,9 @@ the metrics of that arm.
 from the paper's ("nnUNet", "CNISP", "Oracle" unchanged; "Cascade UNet" and
 "Proposed" pointing at the new predictions; "Single-stage" added when asked) and has
 `build_metrics.py` write a new CSV beside `metrics_long.csv`. Neither
-`metrics_long.csv` nor `mask_index.json` is written. No figure is made.
+`metrics_long.csv` nor `mask_index.json` is written. The launcher makes no figure; the
+figures are drawn from the new CSV by the drivers that drew the paper's, into a new
+folder (11.12).
 
 Files this adds:
 
@@ -427,6 +429,7 @@ Files this adds:
 | `nnunet-c/test_input/<CTRL_DATASET_NAME>__best/fold_0_<subset\|all>/` | links to the stored `imagesTs` and `prevsegTs` files, the restricted `test_cases_map.json` |
 | `nnunet-c/predictions/<CTRL_DATASET_NAME>__best/fold_0_subset/`, `.../fold_0/` | the new predictions, `provenance.json`, `alignment.json`, `eval_<B\|C>_fold0.csv` |
 | beside the paper's `metrics_long.csv` | `mask_index_regenerated_fold0_<subset\|all>[_with_single_stage].json`, `metrics_long_regenerated_...csv`, `...provenance.json`, `..._summary.csv` |
+| `metrics_long_regenerated_fold0_<subset\|all>[_with_single_stage]_figures/`, beside the new CSV | the figures of 11.12 and the CSVs their drivers write |
 
 ## 11. Run order for sections 9 and 10
 
@@ -759,6 +762,66 @@ Look at: `25 subjects, one scan each`; the pair counts; the `primary endpoint` l
 python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/regenerated_summary.py --fold 0 --selection all --with-single-stage
 ```
 Look at: as the summary above, with 'Single-stage' among the arms of the per-arm blocks.
+
+### 11.12 Figures of the new table (no GPU)
+
+The figures are drawn by the drivers that drew the paper's
+(`simulation/evaluation/*_summary.py`; `simulation/evaluation/FIGURES_BOOK.md` says
+what each one shows), from the new CSV and the new index of 11.11, into a new folder
+beside them: `metrics_long_regenerated_fold0_all_figures/` (git ignores it by the
+rule `metrics_long_regenerated_*`). Nothing of the paper's folder is written: its
+`metrics_long.csv`, `mask_index.json`, figures, `plausibility/` and
+`cross_resolution/` stay as they are.
+
+- Do **not** run `simulation/evaluation/make_eval_figures.sh` on the new index. It
+  writes into the folder of the index it is given and reads the `metrics_long.csv`
+  of that folder; here that is the paper's folder and the paper's table, so it would
+  draw the paper's numbers again, over the paper's figure files.
+- The drivers draw the five arms of `metrics.METHODS` under their index names:
+  "Cascade UNet" is U-CRC and "Proposed" is C-CRC. A "Single-stage" arm of a
+  `with_single_stage` table is not drawn.
+- The four figures drawn from the CSV use the (case, step) pairs that all five arms
+  have (the `[common]` line). That is the default of the drivers, the one
+  `make_eval_figures.sh` runs them with.
+- A block that is run again draws its own files again, over those of its first run.
+- For another table (the subset, or `with_single_stage`), `fold0_all` is replaced by
+  the tag of that table in the three paths of a block.
+
+From the new CSV:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/dice_quality_summary.py --out /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all_figures --mode thick --metrics-csv /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all.csv
+```
+Look at: the `[common]` line; `wrote .../metrics_long_regenerated_fold0_all_figures/dice_vs_eff_res.png` with the five arms and the number of slice-spacing buckets.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/surface_quality_summary.py --out /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all_figures --mode thick --metrics-csv /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all.csv
+```
+Look at: `wrote .../surface_quality_metrics.png` (ASSD, HD95, Surface Dice at 1 mm).
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/volume_agreement_summary.py --out /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all_figures --mode thick --ba-structure Globe --metrics-csv /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all.csv
+```
+Look at: `wrote .../signed_volume_error.png`; the table `arm | n | bias | LoA | CCC | signed%` of the five arms (Globe); `bias table -> .../bland_altman_bias_by_arm.csv`. With `--bland-altman` appended it writes `volume_agreement_bland_altman.png` and one panel per arm in `bland_altman_per_arm/` instead of `signed_volume_error.png`.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/volume_stability_summary.py --out /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all_figures --mode thick --metrics-csv /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all.csv
+```
+Look at: `wrote .../volume_stability_by_resolution.png`; `CoV tables -> ...` (three CSVs with the numbers behind the figure).
+
+From the masks of the new index (these two read every mask of the index again):
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/cross_resolution_summary.py --mask-index /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/mask_index_regenerated_fold0_all.json --out /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all_figures
+```
+Look at: one line per arm with its sources and steps; `[cross_resolution] wrote 5 arm(s) -> .../metrics_long_regenerated_fold0_all_figures/cross_resolution/` (`by_method_overview.png`, and per arm the heatmaps and `cross_res_dice_matrix.csv`).
+
+The last block is run from the checkout folder (the `cd` of 11.1): its qualitative figure looks for the CT under a relative path.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/plausibility_summary.py --mask-index /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/mask_index_regenerated_fold0_all.json --out /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long_regenerated_fold0_all_figures/plausibility
+```
+Look at: `entries from mask_index (arms: ['CNISP', 'Cascade UNet', 'Proposed', 'nnUNet'])`; the progress lines; `wrote ... rows -> .../plausibility/plausibility_long.csv`; `test results -> .../plausibility_tests.csv`; `wrote` for `topology_violation_rate_has_multi_cc.png`, `topology_violation_rate_has_holes.png`, `cross_slice_continuity.png`, `cross_slice_area_stability.png` and `qualitative_comparison.png`. Options the paper's run was given (`--do-shape-reg`, `--qualitative-case <case> --qualitative-step <step>`, `--test-cases-map <json>`) are appended to this command. A second run reuses the `plausibility_long.csv` of this folder unless `--recompute` is given.
 
 ## 12. Real thick/thin pairs (E1a)
 
