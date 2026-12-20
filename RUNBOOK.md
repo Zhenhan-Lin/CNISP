@@ -872,6 +872,13 @@ The bone centroids (HU > 300, inside the box both series cover) are reported and
 decide nothing. `B6_borderline` marks a result within 0.1 mm or 0.1 degree of a
 threshold, the accuracy the self-test requires on its phantoms.
 
+Decision of 2026-12-20: this method is kept. The task text asked for both series
+resampled to 2 mm. Measured on the phantom of the self-test, that read a gantry tilt
+of 12 degree without any motion as a rotation of 0.34 degree, and with the thin
+series on a 2 mm grid a rotation of 1.0 degree as 1.20 degree; the method above
+stays within 0.01 mm and 0.06 degree of the true motion on the same phantoms. The
+thresholds (1.0 mm, 1.0 degree) are those of the task text.
+
 **Overlap (C).** Case names are read with the parsers of `statistics/`; no
 second copy of a naming rule exists. Two gates: G1, every series of the pair list
 is read as the patient and session the CSV names; G2, every case name of a set is
