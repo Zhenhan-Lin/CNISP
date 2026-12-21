@@ -38,14 +38,30 @@ def marked_pairs(pairs: Sequence[Dict]) -> str:
         why = []
         for t in rp.B1_DESC_TERMS + rp.B2_DESC_TERMS:
             if f[f"desc_{t}"]:
-                why.append(f"{'B1' if t in rp.B1_DESC_TERMS else 'B2'} '{t}' in {'+'.join(f[f'desc_{t}'])} label")
+                why.append(f"{'B1' if t in rp.B1_DESC_TERMS else 'B2'} '{t}' in {'+'.join(f[f'desc_{t}'])}")
         if f["B3"]:
             why.append("B3 note")
         if f["B4"]:
             why.append(f"B4 thick {p['_thick_slice']:g} mm")
         if why:
-            rows.append([p["pair_id"], p["patient"], "; ".join(why), p["thick_label"], p["thin_label"]])
-    return rp.table(["pair_id", "patient", "marked by", "thick_label", "thin_label"], rows)
+            rows.append([p["pair_id"], p["patient"], "; ".join(why),
+                         rp.path_description(p["thick_path"]) or "-", p["thick_label"],
+                         rp.path_description(p["thin_path"]) or "-", p["thin_label"]])
+    return rp.table(["pair_id", "patient", "marked by", "thick description (path)", "thick_label",
+                     "thin description (path)", "thin_label"], rows)
+
+
+def description_table(pairs: Sequence[Dict]) -> str:
+    """Every description the paths carry, with the number of distinct series."""
+    seen: Dict[tuple, str] = {}
+    for p in pairs:
+        for role in rp.ROLES:
+            seen[(role, p[f"{role}_path"])] = rp.path_description(p[f"{role}_path"]) or "(none: 'na')"
+    count: Dict[str, Counter] = {}
+    for (role, _), d in seen.items():
+        count.setdefault(d, Counter())[role] += 1
+    rows = [[d, c["thick"], c["thin"]] for d, c in sorted(count.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))]
+    return rp.table(["description in the path", "thick series", "thin series"], rows)
 
 
 def value_tables(pairs: Sequence[Dict]) -> str:
@@ -120,8 +136,12 @@ def run(csv_path: Path) -> int:
     print()
     text, ok = rp.check_csv(pairs)
     print(text)
-    print("\nPairs marked by the CSV rules B1 to B4 (descriptions = thick_label and thin_label):")
+    print("\nPairs marked by the CSV rules B1 to B4 (descriptions = the series description in the path, "
+          "and the CSV label):")
     print(marked_pairs(pairs))
+    print("\nSeries descriptions in the paths (series folder '<number>-x-<description>-x-<description>'; the "
+          "file name '..._CT_<number>_<DESCRIPTION>' where there is no such folder):")
+    print(description_table(pairs))
     print()
     print(value_tables(pairs))
     print("\nShape of the identifiers and paths (every run of digits is written d<length>):")
@@ -132,6 +152,7 @@ def run(csv_path: Path) -> int:
           f"statistics/stat_nnunet.py and give the CSV's patient and session: {gate['ok']} of {gate['n']}"
           f" -> {'PASS' if gate['passed'] else 'NOT SHOWN'}")
     print(f"    the CSV's patient is a folder of the path in {gate['patient_is_path_component']} of {gate['n']}")
+    print(f"    the CSV's label is the image label of the file name in {gate['label_is_image_label']} of {gate['n']}")
     for e in gate["examples"]:
         print(f"    e.g. {e}")
 
@@ -184,7 +205,8 @@ def synthetic_rows() -> List[Dict]:
         r("p05", "102", "102_20300404", 4.75, 0.9, "axial"),                         # 5 mm, axial below 1.0
         r("p06", "102", "102_20300404", 6.0, 1.0, "axial", qa="ct_qa"),              # 5 mm (6.0 included), ct_qa
         r("p07", "103", "103_20300505", 6.01, 0.6, "iso"),                           # B4
-        r("p08", "103", "103_20300505", 5.0, 0.6, "iso", thick_label="ax MIPS 5mm"),  # B1 mips
+        r("p08", "103", "103_20300505", 5.0, 0.6, "iso", thick_label="15",            # B1 mips, in the path only
+          thick_path=f"{rp.PHOTON_ROOT}/103/103_20300505/15-x-ax_mips-x-ax_mips/NIFTI/103_20300505_CT_15_AXMIPS.nii.gz"),
         r("p09", "104", "104_20300606", 5.0, 0.6, "iso", thin_label="3D Bone"),       # B1 3d
         r("p10", "104", "104_20300606", 5.0, 0.6, "iso", thick_label="Valsalva ax"),  # B2 valsalva
         r("p11", "105", "105_20300707", 5.0, 0.6, "iso", thin_label="CTV head"),      # B2 ctv
@@ -210,6 +232,33 @@ def self_test() -> int:
     assert f["p05"]["alt_axial"] and not f["p06"]["alt_axial"] and f["p06"]["alt_ct_qa"]
     assert not f["p12"]["alt_axial"] and not f["p12"]["alt_ct_qa"] and f["p12"]["B3"]
     assert f["p08"]["desc_mips"] == ["thick"] and f["p09"]["desc_3d"] == ["thin"]
+    root = rp.PHOTON_ROOT
+    pd_ = rp.path_description
+    assert pd_(f"{root}/11332/11332_20160205_CT/4-x-traumahead-x-traumahead/NIFTI/"
+               f"11332_20160205_CT_4_TRAUMAHEAD.nii.gz") == "traumahead"
+    assert pd_(f"{root}/110/110_20220209_CT/14-x-_8__4-x-_8__4/NIFTI/110_20220209_CT_14_84.nii.gz") == "_8__4"
+    assert pd_(f"{root}/10178/10178_20090603_CT/0-x-na-x-na/NIFTI/10178_20090603_CT_0_na.nii.gz") == ""
+    assert pd_(f"{root}/200/200_20100101_CT/3-x-3d-x-3d/NIFTI/200_20100101_CT_3_3D.nii.gz") == "3d"
+    assert pd_(f"{root}/200/200_20100101_CT/200_20100101_CT_3_3D.nii.gz") == "3D"          # no series folder
+    assert pd_(f"{root}/200/200_20100101_CT/9-x-post_3_days-x-post_3_days/NIFTI/200_20100101_CT_9_POST3DAYS.nii.gz") \
+        == "post_3_days"                                                                 # not '3d'
+    assert not rp.desc_terms(pd_(f"{root}/200/200_20100101_CT/9-x-post_3_days-x-post_3_days/NIFTI/"
+                                 f"200_20100101_CT_9_POST3DAYS.nii.gz"), rp.B1_DESC_TERMS)
+    assert pd_(f"{root}/200/200_20100101_CT/5-x-ctv-x-head/NIFTI/other_name.nii.gz") == "ctv | head"
+    assert pd_(pairs[0]["thick_path"]) == "" and pd_("") == ""
+    assert "MIPS" in pd_(pairs[7]["thick_path"]).upper() and pairs[7]["thick_label"] == "15"
+    assert rp.session_matches("10178", "10178_20090603_CT", "20090603")
+    assert rp.session_matches("10178", "10178_20090603", "20090603") and rp.session_matches("1", "20090603", "20090603")
+    assert not rp.session_matches("10178", "10179_20090603_CT", "20090603")
+    real = rp.parse_pairs([_row("p01", "10178", "10178_20090603_CT", 5.0, 0.6, "iso", thick_label="0", thin_label="2",
+                                thick_path=f"{root}/10178/10178_20090603_CT/0-x-na-x-na/NIFTI/10178_20090603_CT_0_na.nii.gz",
+                                thin_path=f"{root}/10178/10178_20090603_CT/2-x-na-x-na/NIFTI/10178_20090603_CT_2_na.nii.gz")])
+    gr = rp.stem_gate(real)
+    assert gr["passed"] and gr["ok"] == 2 and gr["label_is_image_label"] == 2, gr
+    assert gr["keys"][("p01", "thin")]["key"] == "10178_20090603_CT_2"
+    assert "ax_mips" in marked_pairs(pairs) and "(none: 'na')" in description_table(pairs)
+    print("[self-test] the series description is read from the path (series folder, else file name); a session "
+          "written <patient>_<date>_CT passes G1: OK")
     print("[self-test] bin edges, thin-reference edges, case-blind description terms: OK")
 
     rows, ok = rp.compare_expected({"a": 1, "b": (2, 3)}, {"a": 1, "b": (2, 4)})

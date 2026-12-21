@@ -90,6 +90,10 @@ B3_NOTE = "fewer than 20 slices"
 REFORMAT_IMAGETYPE_TERMS = ("REFORMATTED", "MPR")
 REFORMAT_DESC_TERMS = ("mpr", "reformat")
 OBLIQUE_DESC_TERMS = ("obl",)
+SERIES_SEP = "-x-"           # PHOTON series folder: <series number>-x-<description>-x-<description>
+DESC_SOURCES = ("the series description in the path of the CSV: the series folder '<number>-x-<description>"
+                "-x-<description>', or what follows the series number in the file name where there is no such "
+                "folder; the CSV label; sidecar SeriesDescription")
 
 SIDECAR_FIELDS = (
     "SeriesDescription", "ImageType", "ConvolutionKernel", "SliceThickness",
@@ -130,11 +134,11 @@ RULES = OrderedDict([
     ("B1", ("exclude",
             "either series is a projection or a rendering: ImageType (sidecar) with "
             + ", ".join(B1_IMAGETYPE_TERMS[:-1]) + f" or {B1_IMAGETYPE_TERMS[-1]}, or a description "
-            "(CSV label, sidecar SeriesDescription) containing "
+            f"({DESC_SOURCES}) containing "
             + " or ".join(repr(t) for t in B1_DESC_TERMS) + " (case ignored)")),
     ("B2", ("exclude",
-            "a Valsalva or a CT venography series: a description (CSV label, sidecar "
-            "SeriesDescription) containing " + " or ".join(repr(t) for t in B2_DESC_TERMS)
+            f"a Valsalva or a CT venography series: a description ({DESC_SOURCES}) containing "
+            + " or ".join(repr(t) for t in B2_DESC_TERMS)
             + " (case ignored)")),
     ("B3", ("exclude", f"the note of the CSV says the thick series has {B3_NOTE}")),
     ("B4", ("exclude", f"for now: thick_slice_mm of the CSV above {THICK_MAX_MM:.1f} mm")),
@@ -157,7 +161,7 @@ REPORT_RULES = OrderedDict([
             + " or ".join(repr(t) for t in OBLIQUE_DESC_TERMS)
             + ", or a reformat (ImageType with " + " or ".join(REFORMAT_IMAGETYPE_TERMS)
             + ", or a description containing " + " or ".join(repr(t) for t in REFORMAT_DESC_TERMS)
-            + f") whose slices are tilted or oblique by more than {ANGLE_REPORT_DEG:.1f} degree"),
+            + f"; descriptions as in B1) whose slices are tilted or oblique by more than {ANGLE_REPORT_DEG:.1f} degree"),
     ("B5b", "separate acquisitions: AcquisitionNumber or AcquisitionTime of the two sidecars "
             "differ, or a sidecar (or both of these fields in it) is missing"),
     ("B5c", "contrast differs: ContrastBolusAgent of the two sidecars differ"),
@@ -392,12 +396,48 @@ def parse_pairs(rows: Sequence[Dict]) -> List[Dict]:
     return out
 
 
+def path_description(path) -> str:
+    """The series description as a PHOTON path carries it.
+
+    ``.../<number>-x-<desc>-x-<desc>/NIFTI/<patient>_<date>_CT_<number>_<DESC>.nii.gz``:
+    what follows the series number in the folder named with '-x-'. The file name
+    repeats it without its separators ('ax_mips' -> 'AXMIPS'), which could join
+    two words into a term, so it is read only where there is no such folder: what
+    follows the key that the repository's parser reads from the file name. 'na'
+    (no description) is left out. '' when the path carries none.
+    """
+    path = str(path or "")
+    found: List[str] = []
+    for part in Path(path).parts[:-1]:
+        if SERIES_SEP in part:
+            found += part.split(SERIES_SEP)[1:]
+    if not found:
+        stem = strip_nii(os.path.basename(path))
+        try:
+            ids = photon_ids(stem)
+        except Exception:
+            ids = None
+        if ids and stem.startswith(ids["key"] + "_"):
+            found.append(stem[len(ids["key"]) + 1:])
+    out: List[str] = []
+    for x in found:
+        x = x.strip()
+        if x and low(x) != "na" and low(x) not in [low(o) for o in out]:
+            out.append(x)
+    return " | ".join(out)
+
+
+def csv_descriptions(p: Dict, role: str) -> "OrderedDict[str, str]":
+    """source -> text of the descriptions the CSV alone gives for a series."""
+    return OrderedDict([("path", path_description(p.get(f"{role}_path"))), ("label", p.get(f"{role}_label", ""))])
+
+
 def csv_flags(p: Dict) -> Dict:
     """What the CSV alone says about a pair (rules B1 to B4, bin, thin reference)."""
-    labels = {role: p.get(f"{role}_label", "") for role in ROLES}
+    texts = {role: " | ".join(low(v) for v in csv_descriptions(p, role).values()) for role in ROLES}
     f: Dict = {}
     for term in B1_DESC_TERMS + B2_DESC_TERMS:
-        f[f"desc_{term}"] = [role for role in ROLES if term in low(labels[role])]
+        f[f"desc_{term}"] = [role for role in ROLES if term in texts[role]]
     f["B1"] = any(f[f"desc_{t}"] for t in B1_DESC_TERMS)
     f["B2"] = any(f[f"desc_{t}"] for t in B2_DESC_TERMS)
     f["B3"] = B3_NOTE in low(p.get("note"))
@@ -466,7 +506,7 @@ def check_csv(pairs: Sequence[Dict], with_d5: bool = True) -> Tuple[str, bool]:
     """The printed comparison with the task text, and whether everything agrees."""
     blocks, ok = [], True
     parts = [("Counts of the task text", csv_counts(pairs), EXPECTED_CSV),
-             ("Descriptions (CSV labels alone)", desc_counts(pairs), EXPECTED_DESC)]
+             ("Descriptions (the series description in the paths of the CSV, and the CSV labels)", desc_counts(pairs), EXPECTED_DESC)]
     if with_d5:
         parts.append(("D5: from the CSV alone, after B1 to B4 and before B6 and C",
                       d5_counts(pairs), EXPECTED_D5))
@@ -564,14 +604,16 @@ def corrector_ids(case: str) -> Optional[Dict]:
 
 
 def session_matches(csv_patient: str, csv_session: str, parsed_session: str) -> bool:
-    """The CSV's session is the parsed date, or '<patient>_<date>'."""
-    return csv_session in (parsed_session, f"{csv_patient}_{parsed_session}")
+    """The CSV's session is the parsed date, '<patient>_<date>', or the PHOTON
+    session folder '<patient>_<date>_CT' (the parsed key without its image label)."""
+    return csv_session in (parsed_session, f"{csv_patient}_{parsed_session}",
+                           f"{csv_patient}_{parsed_session}_CT")
 
 
 def stem_gate(pairs: Sequence[Dict]) -> Dict:
     """G1: do the file names of the pair list follow the naming the repository's
     parsers read, and do they give the CSV's patient and session?"""
-    n = ok = 0
+    n = ok = labels = 0
     bad: List[str] = []
     keys: Dict[Tuple[str, str], Optional[Dict]] = {}
     for p in pairs:
@@ -582,6 +624,7 @@ def stem_gate(pairs: Sequence[Dict]) -> Dict:
             good = bool(ids and ids["subject"] == p["patient"]
                         and session_matches(p["patient"], p["session"], ids["session"]))
             keys[(p["pair_id"], role)] = ids if good else None
+            labels += bool(ids and str(ids["img_label"]) == str(p.get(f"{role}_label", "")).strip())
             if good:
                 ok += 1
             elif len(bad) < 5:
@@ -589,7 +632,7 @@ def stem_gate(pairs: Sequence[Dict]) -> Dict:
                            f"session {p['session']!r}, parsed {ids}")
     in_dir = sum(p["patient"] in Path(p[f"{role}_path"]).parts for p in pairs for role in ROLES)
     return {"n": n, "ok": ok, "passed": n > 0 and ok == n, "examples": bad,
-            "patient_is_path_component": in_dir, "keys": keys}
+            "patient_is_path_component": in_dir, "label_is_image_label": labels, "keys": keys}
 
 
 # ── geometry of an affine ────────────────────────────────────────────
@@ -720,6 +763,8 @@ def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
     rec["bin"] = cf["bin"]
     for col in CSV_COLUMNS[3:14]:
         rec[col] = p[col]
+    for role in ROLES:
+        rec[f"{role}_path_description"] = path_description(p[f"{role}_path"])
 
     def readable(role):
         return ser[role].get("readable") == YES
@@ -755,7 +800,7 @@ def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
     checked = []
     for role in ROLES:
         s = ser[role]
-        for src, text in (("label", p[f"{role}_label"]), ("SeriesDescription", s.get("SeriesDescription"))):
+        for src, text in list(csv_descriptions(p, role).items()) + [("SeriesDescription", s.get("SeriesDescription"))]:
             t1, t2 = desc_terms(text, B1_DESC_TERMS), desc_terms(text, B2_DESC_TERMS)
             if t1:
                 ev1.append(f"{role} {src} has {'/'.join(t1)}")
@@ -807,7 +852,7 @@ def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
     obl, tilt_ev = [], []
     for role in ROLES:
         s = ser[role]
-        descs = (p[f"{role}_label"], s.get("SeriesDescription"))
+        descs = tuple(csv_descriptions(p, role).values()) + (s.get("SeriesDescription"),)
         angles = [(name, s.get(key)) for name, key in (("tilt", "tilt_deg"), ("oblique", "oblique_deg"))
                   if readable(role)]
         big = [f"{name} {v:.2f} deg" for name, v in angles if v is not None and gt(v, ANGLE_REPORT_DEG)]

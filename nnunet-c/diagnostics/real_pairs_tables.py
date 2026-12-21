@@ -172,7 +172,7 @@ def excluded_table(recs: Sequence[Dict]) -> str:
 
 
 def beyond_labels(pairs: Sequence[Dict], recs: Sequence[Dict]) -> List[List[str]]:
-    """Pairs B1 or B2 marks through the sidecar although the CSV labels do not."""
+    """Pairs B1 or B2 marks through the sidecar although the CSV (path, label) does not."""
     rows = []
     for p, r in zip(pairs, recs):
         cf = rp.csv_flags(p)
@@ -283,7 +283,7 @@ def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict, atl
     print("\nB1 to B4, the pairs marked 'exclude':")
     print(excluded_table(recs))
     extra = beyond_labels(pairs, recs)
-    print(f"\nB1/B2 beyond the CSV labels (marked through SeriesDescription or ImageType of a sidecar only): "
+    print(f"\nB1/B2 beyond the CSV (marked through SeriesDescription or ImageType of a sidecar only): "
           f"{len(extra)} pair(s)")
     if extra:
         print(rp.table(["pair_id", "patient", "rule", "evidence"], extra))
@@ -585,7 +585,7 @@ def self_test() -> int:
         assert lines[i + 5].split()[-5:] == ["1", "1", "1", "5", "5"], lines[i + 5]            # bin 5 mm: + p05
         i = lines.index("patients whose only overlap is with Dataset835:")
         assert lines[i + 3].split()[-5:] == ["1", "1", "1", "3", "3"], lines[i + 3]            # bin 3 mm: + p16
-        assert "B1/B2 beyond the CSV labels (marked through SeriesDescription or ImageType of a sidecar only): 1 pair" in text
+        assert "B1/B2 beyond the CSV (marked through SeriesDescription or ImageType of a sidecar only): 1 pair" in text
         assert "moved 1 pairs of 1 patients" in text and "2 pair(s), 0 of them flagged moved" not in text
         assert "A3. Series whose header disagrees with the CSV" in text and "5 mm -> 3 mm" in text
         assert "the header puts 1 pair(s) into another bin (S2): p20 (5 mm -> 3 mm)" in text

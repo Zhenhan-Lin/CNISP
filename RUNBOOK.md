@@ -860,6 +860,13 @@ is undetermined for the pair; where they give another bin, the pair stays in the
 bin of the CSV and `bin_by_header` holds the other. A step with STOP items still
 writes its result, prints every item and ends with exit code 2.
 
+**Descriptions (B1, B2, B5a).** The pair list has no description column: `thick_label` and `thin_label` hold the
+series number. The description of a series is read from its path in the CSV,
+`<patient>/<patient>_<date>_CT/<number>-x-<description>-x-<description>/NIFTI/<patient>_<date>_CT_<number>_<DESCRIPTION>.nii.gz`:
+what follows the series number in the folder named with `-x-`; the file name repeats it without its separators and
+is read only where there is no such folder; `na` is no description. The sidecar's SeriesDescription is read as well
+(12.3). The session of the CSV is `<patient>_<date>_CT`, the session folder; G1 compares it with the file name.
+
 **Alignment (B6).** World coordinates are those of the NIfTI affine (RAS+ mm),
 used in full, so a gantry tilt stored as a sheared affine is honoured. The thick
 series stays on its own slices (in-plane samples of at most 2 mm; nothing is
@@ -938,7 +945,7 @@ Look at: the pair list is there.
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_csv_check.py
 ```
-Look at: the rules; every line of `Counts of the task text`, `Descriptions` and `D5` ends in `ok` (`DIFFERENT` is a STOP); the pairs B1 to B4 mark, with the label that marks them; the value tables behind the bins and the thin reference; `G1 ... 398 of 398 -> PASS`; last line `CSV CHECK: PASS`.
+Look at: the rules; every line of `Counts of the task text`, `Descriptions` and `D5` ends in `ok` (`DIFFERENT` is a STOP); the pairs B1 to B4 mark, with the description that marks them; `Series descriptions in the paths`, every description once with its number of series; the value tables behind the bins and the thin reference; `G1 ... 398 of 398 -> PASS`, the label is the image label of the file name in 398 of 398; last line `CSV CHECK: PASS`.
 
 ### 12.3 Part A: header and sidecar of every series (reads headers and `.json` sidecars)
 
@@ -986,7 +993,7 @@ The second is for the case that 12.5 printed `atlas cases ... have no mapping to
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py --atlas-cases-are-not-photon
 ```
-Look at: the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV labels; `B5.` the report flags; `B6.` the moved and the borderline pairs with their numbers; `C.` the overlap per set; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application; `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
+Look at: the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV (path and label); `B5.` the report flags; `B6.` the moved and the borderline pairs with their numbers; `C.` the overlap per set; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application; `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
 
 `pairs_all.csv` is not overwritten. To make the tables again with the other block, move the first file away:
 
