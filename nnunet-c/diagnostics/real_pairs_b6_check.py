@@ -217,6 +217,7 @@ def corner_rows(pairs: Sequence[Dict], header: Callable[[str], Dict] = header_of
             row.update(object="fixed image: the lattice of its own slices", object_shape="x".join(map(str, shape)))
             row.update(corner_check(ht, L, shape, True, make_image))
             row["agrees"] = rp.YES if row["agrees"] else rp.NO
+            row["_b5e"] = is_b5e(ht)
             seen_thick[p["thick_path"]] = row
             rows.append(row)
         row = base("thin", p["pair_id"], p["thin_path"], hn)
@@ -231,8 +232,6 @@ def corner_rows(pairs: Sequence[Dict], header: Callable[[str], Dict] = header_of
             row["agrees"] = rp.YES if row["agrees"] else rp.NO
         row["_b5e"] = is_b5e(hn)
         rows.append(row)
-    for r in rows:
-        r.setdefault("_b5e", True)
     assert all(np.isfinite(r["shear_shift_nibabel_mm"]) for r in rows)
     return rows, unread
 
@@ -265,9 +264,9 @@ def corners_report(rows: Sequence[Dict], unread: Sequence[str]) -> int:
     print(tab(sel) if sel else "  none")
     rest = [r for r in rows if not r["_b5e"]]
     done = [r for r in rest if r["max_corner_diff_mm"] is not None]
-    print(f"\nThe other series of these pairs (not tilted, not oblique): {len(rest)} object(s)"
-          + (f"; corners: max |object - nibabel| {max(r['max_corner_diff_mm'] for r in done):.2e} mm" if done else "")
-          + f"; without an object (no common coverage): {sum(r['max_corner_diff_mm'] is None for r in rest)}")
+    print(f"\nThe other series of these pairs (not tilted, not oblique): {len(rest)}; with an image object: {len(done)}"
+          + (f", corners: max |object - nibabel| {max(r['max_corner_diff_mm'] for r in done):.2e} mm" if done else "")
+          + f"; without one (no common coverage): {len(rest) - len(done)}")
 
     checked = [r for r in rows if r["max_corner_diff_mm"] is not None]
     bad = [r for r in checked if r["agrees"] != rp.YES]
@@ -661,7 +660,8 @@ def self_test() -> int:
              {"pair_id": "b", "thick_path": "T1", "thin_path": "N2"},
              {"pair_id": "c", "thick_path": "T2", "thin_path": "N1"},
              {"pair_id": "d", "thick_path": "T3", "thin_path": "N3"},
-             {"pair_id": "e", "thick_path": "T2", "thin_path": "GONE"}]
+             {"pair_id": "e", "thick_path": "T2", "thin_path": "GONE"},
+             {"pair_id": "f", "thick_path": "T2", "thin_path": "N2"}]     # only the thin series is oblique
     far = hdr(alignment._affine((0.5, 0.5, 0.5), (120, 120, 100), (900.0, 0.0, 0.0)), (120, 120, 100))
     straight = hdr(alignment._affine((0.5, 0.5, 0.5), (120, 120, 100), centre), (120, 120, 100))
     heads = {"T1": tilted, "T2": plain, "T3": rotated, "N1": straight, "N2": thin, "N3": far}
@@ -674,8 +674,9 @@ def self_test() -> int:
     rows, unread = corner_rows(pairs, header)
     got = [(r["role"], r["pair_ids"], r["agrees"], r["_b5e"]) for r in rows]
     assert got == [("thick", "a, b", "yes", True), ("thin", "a", "yes", False), ("thin", "b", "yes", True),
-                   ("thick", "d", "yes", True), ("thin", "d", "", False)], got        # c: nothing tilted or oblique
-    assert rows[-1]["object"].startswith("none: no common coverage") and len(unread) == 1 and "GONE" in unread[0]
+                   ("thick", "d", "yes", True), ("thin", "d", "", False),
+                   ("thick", "f", "yes", False), ("thin", "f", "yes", True)], got  # c: nothing tilted or oblique
+    assert rows[4]["object"].startswith("none: no common coverage") and len(unread) == 1 and "GONE" in unread[0]
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         code = corners_report(rows, unread)
@@ -683,11 +684,13 @@ def self_test() -> int:
     assert code == 2 and "NOT READ: e" in text and "CORNERS: STOP" in text
     with contextlib.redirect_stdout(buf):
         code = corners_report(rows, [])
-    assert code == 0 and "image objects checked: 4; corner voxels at the position nibabel gives" in buf.getvalue()
-    assert "tilted or oblique series: 3; of them with a shear in the stored affine" in buf.getvalue()
+    assert code == 0 and "image objects checked: 6; corner voxels at the position nibabel gives" in buf.getvalue()
+    assert "tilted or oblique series: 4; of them with a shear in the stored affine" in buf.getvalue()
     assert "degree off the slice normal): 1" in buf.getvalue()
+    assert "Thick series that are tilted or oblique: 2\n" in buf.getvalue()         # not the thick series of f
+    assert "(not tilted, not oblique): 3; with an image object: 2" in buf.getvalue()
     head = corners_csv(rows).splitlines()[0].split(",")
-    assert head == list(CORNER_COLUMNS) and len(corners_csv(rows).splitlines()) == 6
+    assert head == list(CORNER_COLUMNS) and len(corners_csv(rows).splitlines()) == 8
     print("[self-test] one row per distinct thick series and per pair's thin series, for the pairs with a tilted "
           "or oblique series; a pair without common coverage has no moving image; an unread file stops: OK")
 
