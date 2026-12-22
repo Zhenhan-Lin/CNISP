@@ -267,9 +267,11 @@ def report(rows: Sequence[Dict]) -> List[str]:
         big = [r for r in ok if rp.gt(rp.fnum(r[key]) or 0.0, rp.ANGLE_REPORT_DEG)]
         print(f"  {title} above {rp.ANGLE_REPORT_DEG} degree: {len(big)} series")
         if big:
-            print(rp.table(["role", "pairs", "tilt deg", "oblique deg", "GantryDetectorTilt", "SeriesDescription"],
+            print(rp.table(["role", "pairs", "tilt deg", "oblique deg", "GantryDetectorTilt", "SeriesDescription",
+                            "description (path)", "series number"],
                            [[r["role"], r["pair_ids"], r["tilt_deg"], r["oblique_deg"], r["GantryDetectorTilt"],
-                             r["SeriesDescription"] or r["csv_label"]] for r in big], indent="    "))
+                             r["SeriesDescription"], rp.path_description(r["path"]) or "-", r["csv_label"]]
+                            for r in big], indent="    "))
     qs = [r for r in ok if (rp.fnum(r["qform_sform_max_abs_diff"]) or 0.0) > QS_REPORT]
     print(f"  qform and sform differ by more than {QS_REPORT}: {len(qs)} series (nibabel reads the sform, "
           f"SimpleITK-based readers may read the qform)")
