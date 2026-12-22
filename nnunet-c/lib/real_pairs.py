@@ -117,7 +117,13 @@ EXPECTED_DESC = OrderedDict([
     ("B2: pairs with a description containing 'ctv'", 1),
 ])
 # D5: (pairs, patients), from the CSV alone, after B1 to B4 and before B6 and C.
-EXPECTED_D5 = OrderedDict([
+# The pair list was corrected on 2026-12-22 (thin_slice_mm of thin series with
+# thin_plane iso; the list of the task text had the in-plane voxel there for some
+# of them, see S2/S3 of the first inventory). One pair, whose thin_slice_mm went
+# from 0.98 to 0.75 mm, has a near-isotropic thin reference since then, so four
+# counts are one pair and one patient above the task text's. The corrected list
+# is the one that is checked; the task text's counts are printed beside it.
+EXPECTED_D5_TASK_TEXT = OrderedDict([
     ("after B1 to B4", (185, 107)),
     ("near-isotropic thin reference", (133, 91)),
     ("near-isotropic, bin 3 mm", (43, 36)),
@@ -126,6 +132,9 @@ EXPECTED_D5 = OrderedDict([
     (f"allowing axial thin references below {ALT_AXIAL_BELOW_MM:.1f} mm", (148, 100)),
     (f"allowing the {CT_QA_SLICE_MM:.1f} mm {CT_QA} thin references instead", (169, 99)),
 ])
+D5_LIST = "corrected pair list of 2026-12-22"
+EXPECTED_D5 = OrderedDict(zip(EXPECTED_D5_TASK_TEXT,
+                              [(185, 107), (134, 92), (44, 37), (16, 13), (74, 53), (149, 101), (170, 100)]))
 
 # ── the rules that mark a pair ───────────────────────────────────────
 # kind: exclude = the pair cannot be used at all; moved / eligibility = decide
@@ -507,13 +516,18 @@ def check_csv(pairs: Sequence[Dict], with_d5: bool = True) -> Tuple[str, bool]:
     blocks, ok = [], True
     parts = [("Counts of the task text", csv_counts(pairs), EXPECTED_CSV),
              ("Descriptions (the series description in the paths of the CSV, and the CSV labels)", desc_counts(pairs), EXPECTED_DESC)]
-    if with_d5:
-        parts.append(("D5: from the CSV alone, after B1 to B4 and before B6 and C",
-                      d5_counts(pairs), EXPECTED_D5))
     for title, found, expected in parts:
         rows, good = compare_expected(found, expected)
         ok &= good
         blocks.append(f"{title}:\n" + table(["what", "task text", "found", ""], rows))
+    if with_d5:
+        rows, good = compare_expected(d5_counts(pairs), EXPECTED_D5)
+        ok &= good
+        task = [f"{v[0]} pairs / {v[1]} patients" for v in EXPECTED_D5_TASK_TEXT.values()]
+        blocks.append(f"D5: from the CSV alone, after B1 to B4 and before B6 and C (checked against the {D5_LIST}: "
+                      f"thin_slice_mm of iso thin series was corrected, one pair more is near-isotropic):\n"
+                      + table(["what", "task text", D5_LIST, "found", ""],
+                              [[r[0], tt] + r[1:] for r, tt in zip(rows, task)]))
     return "\n\n".join(blocks), ok
 
 

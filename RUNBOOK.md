@@ -957,7 +957,7 @@ Look at: the pair list is there.
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_csv_check.py
 ```
-Look at: the rules; every line of `Counts of the task text`, `Descriptions` and `D5` ends in `ok` (`DIFFERENT` is a STOP); the pairs B1 to B4 mark, with the description that marks them; `Series descriptions in the paths`, every description once with its number of series; the value tables behind the bins and the thin reference; `G1 ... 398 of 398 -> PASS`, the label is the image label of the file name in 398 of 398; last line `CSV CHECK: PASS`.
+Look at: the rules; every line of `Counts of the task text`, `Descriptions` and `D5` ends in `ok` (`DIFFERENT` is a STOP; `D5` is checked against the pair list as corrected on 2026-12-22, where `thin_slice_mm` of the iso thin series holds the slice spacing and one pair more is near-isotropic, and the counts of the task text are printed beside it); the pairs B1 to B4 mark, with the description that marks them; `Series descriptions in the paths`, every description once with its number of series; the value tables behind the bins and the thin reference; `G1 ... 398 of 398 -> PASS`, the label is the image label of the file name in 398 of 398; last line `CSV CHECK: PASS`.
 
 ### 12.3 Part A: header and sidecar of every series (reads headers and `.json` sidecars)
 
