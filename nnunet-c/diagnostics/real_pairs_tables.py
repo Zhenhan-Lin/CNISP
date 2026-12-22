@@ -128,7 +128,14 @@ def csv_columns(rec: Dict) -> List[str]:
     return cols + ["thick_path", "thin_path"]
 
 
-def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: bool) -> str:
+def stage2_statement(ov: Dict) -> str:
+    """The number of stage-2 scans stated when the overlap was made ('' when none was)."""
+    n = ov.get("stage2_scans_stated")
+    return "" if n is None else (f"Dataset855 and Dataset845 are built on {n} thin scans "
+                                 f"({overlap.STAGE2_OPTION} {n}; the task text says {overlap.STAGE2_EXPECT[0]})")
+
+
+def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: bool, ov: Optional[Dict] = None) -> str:
     cols = csv_columns(recs[0])
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
@@ -136,7 +143,8 @@ def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: b
     for p, r in zip(pairs, recs):
         row = dict(r)
         row["B6_borderline"] = (rp.YES if r["_borderline"] else rp.NO) if r["B6_moved"] in (rp.YES, rp.NO) else ""
-        row["C_statement"] = STATEMENT if atlas_not_photon else ""
+        row["C_statement"] = "; ".join(s for s in (STATEMENT if atlas_not_photon else "",
+                                                   stage2_statement(ov or {})) if s)
         for rid in rp.ELIGIBILITY_ORDER:
             row[f"rule_{rid}"] = r["_outcomes"][rid][0]
         row["thick_path"], row["thin_path"] = p["thick_path"], p["thin_path"]
@@ -375,6 +383,8 @@ def run(csv_path: Path, out_dir: Path, atlas_not_photon: bool, check_counts: boo
         f"STATED BY YOU: {STATEMENT}" if atlas_not_photon else
         "no statement: a training set with atlas cases leaves rule C undetermined for every patient "
         "not found in it by name"))
+    if stage2_statement(ov):
+        print(f"[tables] stage 2: STATED BY YOU when the overlap was made: {stage2_statement(ov)}")
     print("[tables] no selection is made: every pair has a row, nothing is dropped\n")
     rp.print_rules()
     print()
@@ -387,7 +397,7 @@ def run(csv_path: Path, out_dir: Path, atlas_not_photon: bool, check_counts: boo
     recs = build(pairs, inv, al, ov, atlas_not_photon)
     stops = report(pairs, recs, inv, ov, atlas_not_photon)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(to_csv_text(pairs, recs, atlas_not_photon))
+    out_path.write_text(to_csv_text(pairs, recs, atlas_not_photon, ov))
     print(f"\n[tables] wrote {out_path} ({len(recs)} rows, {len(csv_columns(recs[0]))} columns)")
     if stops:
         print()

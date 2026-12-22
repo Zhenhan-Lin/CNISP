@@ -70,6 +70,7 @@ from lib import real_pairs as rp  # noqa: E402
 
 STAGE2_FOLD = 0                  # the stage-2 models B and C are fold_0
 STAGE2_EXPECT = (67, 46)         # task text: "the 67 thin scans of 46 subjects"
+STAGE2_OPTION = "--stage2-scans"  # your statement of the number of scans, when it is not the task text's
 TEST_EXPECT = 25                 # task text: "the 25 test subjects"
 TEST_PREFIX = "atlas_orbit"
 CNISP_MODEL = "orbital_ad_v6_5_gt"
@@ -231,7 +232,7 @@ def match_set(S: Dict, pairs: Sequence[Dict], keys: Dict[Tuple[str, str], Option
         hit = OrderedDict(scan=r["scan"], key=r["key"], session=r["session"], split=r["split"],
                           splits=r["splits"], n_cases=r["n_cases"], kind=r["kind"], file=r["file"],
                           thick_of=[], thin_of=[], same_session_pairs=[], same_file_as=[], same_grid_as=[],
-                          grid_differs_from=[])
+                          grid_differs_from=[], series_by_file_only=[])
         for p in by_patient[pat]:
             same_session = False
             for role in rp.ROLES:
@@ -252,31 +253,35 @@ def match_set(S: Dict, pairs: Sequence[Dict], keys: Dict[Tuple[str, str], Option
 def file_evidence(S: Dict, pairs: Sequence[Dict], grid_of: Callable[[str], Optional[Tuple]],
                   realpath: Callable[[str], str] = os.path.realpath) -> Dict[str, int]:
     """Compare the image file a set names for a scan with the series of the same
-    patient's pairs: the same file, the same grid (shape and affine)."""
+    patient's pairs: the same file, the same grid (shape and affine).
+
+    A scan whose image IS the file of a series of a pair (same real path) is that
+    series, whatever the two are called: the pair is added to the scan's
+    thick_of / thin_of and listed in series_by_file_only. The same grid alone is
+    reported and decides nothing (another reconstruction can be on the same grid)."""
     by_patient: Dict[str, List[Dict]] = {}
     for p in pairs:
         by_patient.setdefault(p["patient"], []).append(p)
     n = Counter()
     for pat, rec in S["patients"].items():
         for h in rec["scans"]:
-            named = set(h["thick_of"]) | set(h["thin_of"])
+            named = set(h["thick_of"]) | set(h["thin_of"])          # by name, before the files are compared
             if not h["file"]:
                 n["scans without an image file named by the set"] += 1
                 continue
             g = grid_of(h["file"])
             if g is None:
                 n["scans whose image file cannot be read"] += 1
-            seen = set()
             for p in by_patient[pat]:
                 for role in rp.ROLES:
                     path = p[f"{role}_path"]
-                    if (role, path) in seen:
-                        continue
-                    seen.add((role, path))
                     label = f"{role} of {p['pair_id']}"
                     is_key = p["pair_id"] in h[f"{role}_of"]
                     if realpath(h["file"]) == realpath(path):
                         h["same_file_as"].append(label)
+                        if not is_key:
+                            h[f"{role}_of"].append(p["pair_id"])
+                            h["series_by_file_only"].append(label)
                     g2 = grid_of(path) if g is not None else None
                     if g is None or g2 is None:
                         continue
@@ -290,8 +295,10 @@ def file_evidence(S: Dict, pairs: Sequence[Dict], grid_of: Callable[[str], Optio
                     n["scans named as a series of a pair whose image is on another grid"] += 1
                 elif h["same_file_as"] or h["same_grid_as"]:
                     n["scans named as a series of a pair, confirmed by file or grid"] += 1
-            elif h["same_file_as"] or h["same_grid_as"]:
-                n["scans on the grid of a series of a pair under another name"] += 1
+            elif h["same_file_as"]:
+                n["scans that are the file of a series of a pair, under another name"] += 1
+            elif h["same_grid_as"]:
+                n["scans on the grid of a series of a pair, another file under another name"] += 1
     return dict(n)
 
 
@@ -431,7 +438,23 @@ def shapes(names: Sequence[str], k: int = 4) -> str:
     return "; ".join(f"{sig} x{n}" for sig, n in c.most_common(k)) + (f"; ... {len(c) - k} more" if len(c) > k else "")
 
 
-def load_stage2(envs: Sequence[Dict[str, str]], pp_root: str, fold: int) -> Dict:
+def stage2_count_stop(ds: str, n_scans: int, n_subjects: int, stated_scans: Optional[int] = None) -> str:
+    """'' when the dataset is built on the scans and subjects of the task text (or
+    on the number of scans stated with --stage2-scans); else the STOP line."""
+    want = (STAGE2_EXPECT[0] if stated_scans is None else stated_scans, STAGE2_EXPECT[1])
+    if (n_scans, n_subjects) == want:
+        return ""
+    said = (f"the task text says {want[0]} scans of {want[1]} subjects" if stated_scans is None else
+            f"you stated {want[0]} scans ({STAGE2_OPTION}), the task text says {STAGE2_EXPECT[0]} scans "
+            f"of {STAGE2_EXPECT[1]} subjects")
+    hint = (f". If {n_scans} is the number of scans, run this with {STAGE2_OPTION} {n_scans}"
+            if n_subjects == STAGE2_EXPECT[1] and stated_scans is None else "")
+    return f"{ds} is built on {n_scans} scans of {n_subjects} subjects; {said}{hint}"
+
+
+def load_stage2(envs: Sequence[Dict[str, str]], pp_root: str, fold: int, stated_scans: Optional[int] = None) -> Dict:
+    """``stated_scans``: the number of scans stated with --stage2-scans; it takes
+    the place of the task text's in the check and is written with the result."""
     names = [f"Dataset{int(e['CTRL_DATASET_ID']):03d}_{e['CTRL_DATASET_NAME']}" for e in envs]
     S = new_set("stage2", f"C2 stage 2: the scans behind {' and '.join(names)}, fold {fold}")
     per_ds: "OrderedDict[str, set]" = OrderedDict()
@@ -459,9 +482,12 @@ def load_stage2(envs: Sequence[Dict[str, str]], pp_root: str, fold: int) -> Dict
         subjects = {S["scans"][s]["subject"] for s in mine}
         S["facts"][f"{ds}: samples (train / val), scans, subjects"] = \
             f"{len(tr)} / {len(va)}, {len(mine)}, {len(subjects)}"
-        if (len(mine), len(subjects)) != STAGE2_EXPECT:
-            stop(S, f"{ds} is built on {len(mine)} scans of {len(subjects)} subjects; the task text says "
-                    f"{STAGE2_EXPECT[0]} scans of {STAGE2_EXPECT[1]} subjects")
+        why = stage2_count_stop(ds, len(mine), len(subjects), stated_scans)
+        if why:
+            stop(S, why)
+    if stated_scans is not None:
+        S["facts"]["number of scans STATED BY YOU"] = (f"{stated_scans} ({STAGE2_OPTION}); the task text says "
+                                                       f"{STAGE2_EXPECT[0]}")
     if len(per_ds) == len(names) > 1 and len({frozenset(v) for v in per_ds.values()}) > 1:
         a, b = list(per_ds.values())[:2]
         stop(S, f"the stage-2 datasets are not built on the same scans ({len(a - b)} only in the first, "
@@ -787,7 +813,8 @@ def report(G1: Dict, sets: Sequence[Dict], pairs: Sequence[Dict]) -> List[str]:
                                  ", ".join(h["thick_of"]) or "-", ", ".join(h["thin_of"]) or "-",
                                  "yes" if h["same_session_pairs"] else "no",
                                  "; ".join(x for x in (
-                                     "same file" if h["same_file_as"] else "",
+                                     ("same file, another name" if h["series_by_file_only"] else "same file")
+                                     if h["same_file_as"] else "",
                                      "same grid" if h["same_grid_as"] else "",
                                      "ANOTHER GRID" if h["grid_differs_from"] else "") if x) or "-"])
             if rows:
@@ -808,7 +835,8 @@ def report(G1: Dict, sets: Sequence[Dict], pairs: Sequence[Dict]) -> List[str]:
 PATIENT_COLUMNS = ["patient", "n_pairs"] + [f"C_{s}{suffix}" for s in rp.OVERLAP_SETS
                                             for suffix in ("", "_scans", "_detail")] + ["C_test_subject"]
 SERIES_COLUMNS = ["set", "patient", "scan", "key", "session", "split", "splits_by_dataset", "n_cases", "kind",
-                  "thick_series_of", "thin_series_of", "same_session_as", "same_file_as", "same_grid_as",
+                  "thick_series_of", "thin_series_of", "series_by_file_only", "same_session_as", "same_file_as",
+                  "same_grid_as",
                   "grid_differs_from", "file"]
 
 
@@ -845,6 +873,7 @@ def series_rows(ov: Dict) -> List[Dict]:
                     "splits_by_dataset": "; ".join(f"{k or '-'}: {'+'.join(v)}" for k, v in h["splits"].items()),
                     "n_cases": h["n_cases"], "kind": h["kind"],
                     "thick_series_of": ", ".join(h["thick_of"]), "thin_series_of": ", ".join(h["thin_of"]),
+                    "series_by_file_only": ", ".join(h.get("series_by_file_only", [])),
                     "same_session_as": ", ".join(h["same_session_pairs"]),
                     "same_file_as": ", ".join(h["same_file_as"]), "same_grid_as": ", ".join(h["same_grid_as"]),
                     "grid_differs_from": ", ".join(h["grid_differs_from"]), "file": h["file"]})
@@ -897,7 +926,7 @@ def load_overlap(path=rp.OVERLAP_JSON) -> Dict:
     return ov
 
 
-def run(csv_path: Path, out_dir: Path, info_csv: str, stage2_fold: int) -> int:
+def run(csv_path: Path, out_dir: Path, info_csv: str, stage2_fold: int, stage2_scans: Optional[int] = None) -> int:
     pairs = rp.read_pairs(csv_path)
     text, ok = rp.check_csv(pairs, with_d5=False)
     if not ok:
@@ -933,7 +962,8 @@ def run(csv_path: Path, out_dir: Path, info_csv: str, stage2_fold: int) -> int:
 
     sets = [
         guarded("835", "C1 stage 1", lambda: load_835(env_b, roots["nnUNet_raw"], roots["nnUNet_preprocessed"])),
-        guarded("stage2", "C2 stage 2", lambda: load_stage2([env_b, env_c], roots["nnUNet_preprocessed"], stage2_fold)),
+        guarded("stage2", "C2 stage 2", lambda: load_stage2([env_b, env_c], roots["nnUNet_preprocessed"], stage2_fold,
+                                                             stage2_scans)),
         guarded("cnisp", "C3 CNISP", lambda: load_cnisp(env_c)),
         guarded("test", "C4 test subjects", lambda: load_test(ss.PAPER_METRICS_CSV)),
     ]
@@ -952,7 +982,8 @@ def run(csv_path: Path, out_dir: Path, info_csv: str, stage2_fold: int) -> int:
     stops = report(G1, sets, pairs)
     ov = to_json(G1, sets, {"pair_csv": str(csv_path), "pair_csv_sha256": ss.sha256_file(csv_path),
                             "code": head, "date": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
-                            "stage2_fold": stage2_fold, "image_table": info_csv if info else ""})
+                            "stage2_fold": stage2_fold, "stage2_scans_stated": stage2_scans,
+                            "image_table": info_csv if info else ""})
     out_dir.mkdir(parents=True, exist_ok=True)
     outs[0].write_text(json.dumps(ov, indent=1))
     outs[1].write_text(csv_text(PATIENT_COLUMNS, patient_rows(ov, pairs)))
@@ -1036,6 +1067,40 @@ def self_test() -> int:
         n["scans named as a series of a pair whose image is on another grid"] == 1, (h, n)
     print("[self-test] the image file of a scan is compared with the pair's series: same grid confirms, "
           "another grid is reported: OK")
+
+    # ── the same file under another name (Dataset835: <...>_CT_img<k>_<description>) ──
+    F = new_set("835", "test set")
+    other_name = "100_20300101_CT_img9"
+    assert rp.photon_ids(other_name)["key"] not in (thick01["key"], thin01["key"])
+    add_case(F, other_name, rp.photon_ids(other_name), "train", dataset="D", case="f",
+             file="/link/to/thin01.nii.gz")
+    add_case(F, "100_20300101_CT_img8", rp.photon_ids("100_20300101_CT_img8"), "val", dataset="D", case="g",
+             file="/img/b.nii.gz")
+    match_set(F, pairs, G1["keys"])
+    f0, f1 = F["patients"]["100"]["scans"]
+    assert f0["thin_of"] == [] and f0["thick_of"] == []                  # not found by name
+    link = {"/link/to/thin01.nii.gz": pairs[0]["thin_path"]}
+    grids = {"/link/to/thin01.nii.gz": ((9, 9, 9), tuple(range(12))),
+             pairs[0]["thin_path"]: ((9, 9, 9), tuple(range(12))),
+             "/img/b.nii.gz": ((9, 9, 9), tuple(range(12)))}
+    n = file_evidence(F, pairs, lambda x: grids.get(x), realpath=lambda x: link.get(x, x))
+    assert f0["thin_of"] == ["p01"] and f0["thick_of"] == [] and f0["series_by_file_only"] == ["thin of p01"], f0
+    assert f1["thin_of"] == [] and f1["same_grid_as"] == ["thin of p01"] and not f1["series_by_file_only"], f1
+    assert n == {"scans that are the file of a series of a pair, under another name": 1,
+                 "scans on the grid of a series of a pair, another file under another name": 1}, n
+    o = overlap_of_pair({"sets": {s: (F if s == "835" else new_set(s, s)) for s in rp.OVERLAP_SETS}}, pairs[0])
+    assert o["series"]["835"].startswith("thin series (train)"), o["series"]
+    print("[self-test] a scan whose image is the file of a pair's series is that series under any name; "
+          "the same grid in another file is reported only: OK")
+
+    # ── the number of stage-2 scans ───────────────────────────────────
+    assert stage2_count_stop("D", *STAGE2_EXPECT) == ""
+    w = stage2_count_stop("D", 68, 46)
+    assert "68 scans of 46 subjects" in w and f"{STAGE2_OPTION} 68" in w and "task text says 67" in w, w
+    assert stage2_count_stop("D", 68, 46, 68) == "" and "you stated 68" in stage2_count_stop("D", 69, 46, 68)
+    assert STAGE2_OPTION not in stage2_count_stop("D", 68, 45)          # other subjects: no statement offered
+    print("[self-test] the stage-2 datasets must be built on the task text's scans and subjects, or on the "
+          "number of scans you state: OK")
 
     # ── stage-2 and CNISP naming ──────────────────────────────────────
     c = rp.corrector_ids(f"corr_{thin01['key']}_step06")
@@ -1121,11 +1186,15 @@ def main() -> int:
     ap.add_argument("--info-csv", default=info_csv_default(),
                     help="the image table of run_predict_photon_ct_aniso.sh (default: %(default)s)")
     ap.add_argument("--stage2-fold", type=int, default=STAGE2_FOLD, help="default: %(default)s")
+    ap.add_argument(STAGE2_OPTION, type=int, default=None, dest="stage2_scans", metavar="N",
+                    help=f"your statement: Dataset855 and Dataset845 are built on N thin scans (the task text says "
+                         f"{STAGE2_EXPECT[0]}). It takes the place of the task text's number in the check of C2 and "
+                         f"is printed and written with the result")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    return run(Path(args.csv), Path(args.out_dir), args.info_csv, args.stage2_fold)
+    return run(Path(args.csv), Path(args.out_dir), args.info_csv, args.stage2_fold, args.stage2_scans)
 
 
 if __name__ == "__main__":

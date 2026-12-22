@@ -905,7 +905,12 @@ read. A set that fails a gate is `STOP` and its overlap is undetermined, never
 "none". No file of the repository maps an atlas case (`atlas_<file stem>`) to a
 PHOTON patient: a set that holds atlas cases leaves rule C undetermined for every
 patient who is not found in it by name, unless you state that the atlas subjects
-are not PHOTON patients (12.6).
+are not PHOTON patients (12.6). Rule C is decided per patient. Which series of
+a pair a scan is, is reported only: by the series key of the names, and by the
+file (a scan whose image has the real path of a pair's series is that series
+under any name). The task text counts 67 thin scans behind Dataset855 and
+Dataset845; another count is a STOP of the stage-2 set unless you state the count
+(12.5).
 
 | File in `nnunet-c/real_pairs/` | What |
 |---|---|
@@ -991,6 +996,27 @@ Look at: one line per pair, `[align] i/199 <pair_id> (new|kept): ...`; after the
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py
 ```
 Look at: where a mapping was looked for; `G1 ... 398 of 398`; for each of `C1 stage 1`, `C2 stage 2`, `C3 CNISP` and `C4 test subjects` the files read, the counts (for stage 2: 67 scans of 46 subjects, the same scans in Dataset855 and Dataset845; for CNISP: the pool, the split computed again and the split line of the training log), the atlas cases without a mapping, and the table of the patients of the pair list with a scan in the set (split, the pair whose thick or thin series the scan is, the file check). Then the summary table and every STOP. Last line `OVERLAP: every set was read and mapped` or `OVERLAP: written, with STOP items`.
+
+The three overlap files are not overwritten. To run this step again, move them away first:
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap.json /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_first.json
+```
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_patients.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_patients_first.csv
+```
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_series.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_series_first.csv
+```
+
+This block is for the case that the step printed `STOP: ... is built on <N> scans of 46 subjects; the task text says 67 scans of 46 subjects` AND you state that `<N>` is the number of thin scans behind Dataset855 and Dataset845. The statement is printed, written to `overlap.json` and, by 12.6, to `pairs_all.csv`:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py --stage2-scans <N>
+```
+Look at: `number of scans STATED BY YOU` under `C2 stage 2`; the STOP line of the two datasets is gone; the table of the patients of the pair list with a scan in the stage-2 set; in the tables of `C1` and `C2`, `same file, another name` marks a scan whose image is the file of a pair's series although the two names differ (Dataset835 names its cases `<...>_CT_img<k>_<description>`), and that pair is then listed under `thick series of` or `thin series of`.
 
 ### 12.6 Parts B and D: the flags of every pair and the tables (reads the results of 12.3 to 12.5)
 
