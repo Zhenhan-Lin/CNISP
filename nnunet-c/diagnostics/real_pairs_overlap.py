@@ -355,7 +355,8 @@ def overlap_of_pair(ov: Dict, p: Dict, atlas_not_photon: bool = False) -> Dict:
                 hits = [h for h in rec["scans"] if p["pair_id"] in h[f"{role}_of"]]
                 own |= {h["scan"] for h in hits}
                 if hits:
-                    parts.append(f"{role} series ({rp.split_of(x for h in hits for x in h['split'].split('+') if x)})")
+                    parts.append(rp.own_series_text(
+                        role, rp.split_of(x for h in hits for x in h['split'].split('+') if x)))
             other = [h for h in rec["scans"] if h["scan"] not in own]
             if other:
                 same = sum(p["pair_id"] in h["same_session_pairs"] for h in other)

@@ -768,6 +768,16 @@ def split_of(splits: Iterable[str]) -> str:
 OVERLAP_SETS = ("835", "stage2", "cnisp")               # C1, C2, C3
 
 
+def own_series_text(role: str, split: str) -> str:
+    """How the columns C_<set>_series say that the pair's own series is a scan of the set."""
+    return f"{role} series ({split})"
+
+
+def own_series_roles(series_text) -> Tuple[str, ...]:
+    """The roles (thick, thin) whose series a column C_<set>_series names as a scan of the set."""
+    return tuple(role for role in ROLES if own_series_text(role, "").rstrip(")") in str(series_text or ""))
+
+
 def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
                 align: Optional[Dict], overlap: Optional[Dict]) -> Dict:
     """Every flag of a pair, the numbers behind it, and its eligibility.

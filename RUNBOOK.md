@@ -851,7 +851,8 @@ Five scripts in `nnunet-c/diagnostics/` use it, one per step:
 `real_pairs_alignment.py` (part B6), `real_pairs_overlap.py` (part C) and
 `real_pairs_tables.py` (flags of part B, tables of part D). `real_pairs_b6_check.py`
 is the check of rule B6 (12.8), `real_pairs_tilt_check.py` asks the DICOM files how the tilted
-thick series are stacked (12.9). Each has a `--self-test`.
+thick series are stacked (12.9), `real_pairs_counts.py` counts what is left when the tilted pairs
+are excluded (12.10). Each has a `--self-test`.
 
 **Rules.** Every rule that marks a pair is data in `real_pairs.py` and is printed
 by the steps that apply it, before their result. In the order of application:
@@ -1119,3 +1120,43 @@ Neither `dicom.csv` nor a PNG is overwritten. I cannot read files on masi-55: se
 ```bash
 ls -la /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/tilt_check
 ```
+
+### 12.10 Counts with the tilted pairs excluded (reads `pairs_all.csv` and the results it was made from; writes nothing)
+
+Stated 2026-12-22: no per-slice comparison and no tilt correction; pairs with a tilted series are excluded instead. This is a count only. It changes no rule of `pairs_all.csv`, B6 stays suspended with its threshold, and no file is written.
+
+The base, in this order: B1, B2, B3, B4 and ISO as `pairs_all.csv` has them; then B5e (the thick or the thin series tilted or oblique by more than 0.5 degree) excludes the pair; then a pair whose alignment was not computed for want of common coverage is excluded. On that base, per bin, pairs and patients for M1 (B6 `not moved` only) and M2 (M1 plus the pairs whose B6 result is a translation below 10 mm with a rotation below 2 degree; in E1b the thin reference would be moved by that rigid transform), each under three overlap rules: `C` as it is; `C limited` (the patient in the stage-2 scans or in the CNISP pool, or the pair's own thick or thin series a Dataset835 scan by name, file or grid); `no C`.
+
+`pairs_all.csv` must be the one made by the current code from the current `overlap.json` (series matched by file and grid) with `--atlas-cases-are-not-photon`. The count checks that first and stops with the command to run when the file is older. If the overlap and the tables were not made again since 2026-12-22, do that first, one block at a time:
+
+```bash
+mkdir /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/before_series_match
+```
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap.json /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_patients.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_series.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/pairs_all.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/before_series_match/
+```
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py
+```
+Look at: under `C1` the pairs listed under `thick series of` and `thin series of`, and `another name` in the column `file check`; under `C2 stage 2` the line `expected: 68 scans of 46 subjects`.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py --atlas-cases-are-not-photon
+```
+Look at: `C.` the columns `pairs whose thick series is in the set` and `pairs whose thin series is in the set` (no longer 0 for `835`); the last line.
+
+The count:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_counts.py
+```
+Look at: the line `[counts] ... pairs_all.csv (199 rows) is what the current code makes of ...`; the rules; `1.` the pairs and patients each step removes and what is left per bin, the line `B5e removes N pair(s)`, and `NOT DETERMINED` if a step could not be decided for a pair; `2.` B6 of the pairs of the base per bin; `3.` how many pairs have their own thick or thin series in each training set, and how many of them were found by file or grid under another name; `4.` to `6.` per bin `M1 pairs`, `M1 patients`, `M2 pairs`, `M2 patients` under each overlap rule, with the pairs the rule marks and the pairs it cannot decide. Last line `COUNTS: printed, nothing was written; every step and rule was decided for every pair`, or the same with `NOT DETERMINED`.
+
+Every pair of the base with its B6 numbers and its outcome under the overlap rules:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_counts.py --list
+```
+Look at: the table `The pairs of the base` after the counts.

@@ -216,8 +216,8 @@ def overlap_table(recs: Sequence[Dict], ov: Dict, atlas_not_photon: bool) -> str
         und = [r for r in recs if r[col] == "undetermined"]
         rows.append([s, status, len({r["patient"] for r in inn}), len(inn),
                      by["train"], by["val"], by["train+val"],
-                     sum("thick series" in str(r[f"{col}_series"]) for r in inn),
-                     sum("thin series" in str(r[f"{col}_series"]) for r in inn), len(und)])
+                     sum("thick" in rp.own_series_roles(r[f"{col}_series"]) for r in inn),
+                     sum("thin" in rp.own_series_roles(r[f"{col}_series"]) for r in inn), len(und)])
     return rp.table(["set", "status", "patients in the set", "their pairs", "pairs: train", "pairs: val",
                      "pairs: train+val", "pairs whose thick series is in the set",
                      "pairs whose thin series is in the set", "pairs undetermined"], rows)
