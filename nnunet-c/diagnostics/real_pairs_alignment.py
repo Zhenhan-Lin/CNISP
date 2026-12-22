@@ -214,19 +214,31 @@ def slices_in_common(thick: Dict, thin: Dict) -> int:
 
 
 # ── sampling grids ───────────────────────────────────────────────────
+def block_grid(affine, shape, voxel_sizes, target: float, keep_axis: Optional[int] = None):
+    """The grid of ``block_mean``, from the header alone: voxels per block along
+    each array axis, the number of blocks, and the affine of the block centres."""
+    import numpy as np
+
+    f = [max(1, int(math.floor(target / s + 1e-6))) for s in voxel_sizes]
+    if keep_axis is not None:
+        f[keep_axis] = 1
+    n = [int(shape[i]) // f[i] for i in range(3)]
+    if min(n) < 1:
+        raise Skip("a series is thinner than one sample of the registration grid")
+    T = np.eye(4)
+    for i in range(3):
+        T[i, i], T[i, 3] = f[i], (f[i] - 1) / 2.0
+    return f, n, np.asarray(affine, dtype=float) @ T
+
+
 def block_mean(v: Dict, target: float = rp.REG_GRID_MM, keep_axis: Optional[int] = None):
     """HU averaged over blocks of whole voxels, as large as fit into ``target`` mm
     along each array axis, and the affine of the averaged grid. ``keep_axis`` is
     an array axis that is not averaged (the slice axis of the thick series)."""
     import numpy as np
 
-    raw, A = v["raw"], v["affine"]
-    f = [max(1, int(math.floor(target / s + 1e-6))) for s in v["geometry"]["voxel_sizes"]]
-    if keep_axis is not None:
-        f[keep_axis] = 1
-    n = [raw.shape[i] // f[i] for i in range(3)]
-    if min(n) < 1:
-        raise Skip("a series is thinner than one sample of the registration grid")
+    raw = v["raw"]
+    f, n, A_blocks = block_grid(v["affine"], raw.shape, v["geometry"]["voxel_sizes"], target, keep_axis)
     bounds = sorted(((HU_CLAMP[0] - v["inter"]) / v["slope"], (HU_CLAMP[1] - v["inter"]) / v["slope"]))
     x = raw[:n[0] * f[0], :n[1] * f[1], :n[2] * f[2]]
     if np.issubdtype(raw.dtype, np.integer):
@@ -243,10 +255,7 @@ def block_mean(v: Dict, target: float = rp.REG_GRID_MM, keep_axis: Optional[int]
     if f[2] > 1:
         x = x.reshape(n[0], n[1], n[2], f[2]).mean(axis=3, dtype=np.float32)
     x = np.asarray(x, dtype=np.float32) * np.float32(v["slope"]) + np.float32(v["inter"])
-    T = np.eye(4)
-    for i in range(3):
-        T[i, i], T[i, 3] = f[i], (f[i] - 1) / 2.0
-    return x, A @ T
+    return x, A_blocks
 
 
 def world_bbox(affine, shape):
@@ -334,6 +343,19 @@ def slice_lattice(x, affine, g: Dict):
     gantry tilt shears the stored lattice, and SimpleITK cannot hold a sheared
     grid.) Returns the array (axes u, v, slice), its 4x4 affine, and the mask
     of the samples that lie between voxel centres of the stored grid."""
+    T, shape = lattice_grid(affine, x.shape, g)
+    out, valid = resample(x, np_affine(affine), T, shape, border=0.0)
+    return out, T, valid
+
+
+def np_affine(affine):
+    import numpy as np
+    return np.asarray(affine, dtype=float)
+
+
+def lattice_grid(affine, shape, g: Dict):
+    """The lattice of ``slice_lattice``, from the header alone: its 4x4 affine
+    (columns u, v and the slice normal) and its shape (nu, nv, slices)."""
     import numpy as np
 
     A = np.asarray(affine, dtype=float)
@@ -346,9 +368,9 @@ def slice_lattice(x, affine, g: Dict):
     sb = abs(float(A[:3, b] @ v))
     perp = float(A[:3, k] @ nrm)
     corners = []
-    for ia in (-0.5, x.shape[a] - 0.5):
-        for ib in (-0.5, x.shape[b] - 0.5):
-            for ik in (0.0, x.shape[k] - 1.0):
+    for ia in (-0.5, shape[a] - 0.5):
+        for ib in (-0.5, shape[b] - 0.5):
+            for ik in (0.0, shape[k] - 1.0):
                 idx = np.zeros(4)
                 idx[a], idx[b], idx[k], idx[3] = ia, ib, ik, 1.0
                 corners.append((A @ idx)[:3])
@@ -359,8 +381,7 @@ def slice_lattice(x, affine, g: Dict):
     T = np.eye(4)
     T[:3, 0], T[:3, 1], T[:3, 2] = u * sa, v * sb, nrm * perp
     T[:3, 3] = (cu.min() + sa / 2.0) * u + (cv.min() + sb / 2.0) * v + float(A[:3, 3] @ nrm) * nrm
-    out, valid = resample(x, A, T, (nu, nv, x.shape[k]), border=0.0)
-    return out, T, valid
+    return T, (nu, nv, int(shape[k]))
 
 
 def profile_length(thick: Dict, thin_affine) -> float:
@@ -381,6 +402,22 @@ def profile_length(thick: Dict, thin_affine) -> float:
 
 
 # ── rigid registration ───────────────────────────────────────────────
+def sitk_image(a, affine, dtype):
+    """The image object the registration uses: the array (axes as the affine's
+    columns) with spacing, origin and direction of the 4x4 ``affine``. The world
+    is the affine's own (RAS+), for the fixed and the moving image alike."""
+    import numpy as np
+    import SimpleITK as sitk
+
+    im = sitk.GetImageFromArray(np.ascontiguousarray(a.transpose(2, 1, 0)).astype(dtype))
+    cols = np.asarray(affine, dtype=float)[:3, :3]
+    size = np.linalg.norm(cols, axis=0)
+    im.SetSpacing(tuple(float(v) for v in size))
+    im.SetOrigin(tuple(float(v) for v in np.asarray(affine, dtype=float)[:3, 3]))
+    im.SetDirection(tuple(float(v) for v in (cols / size).ravel()))
+    return im
+
+
 def register(thick, lattice, thick_valid, thin, thin_valid, origin, spacing: float = rp.REG_THIN_GRID_MM,
              threads: int = 4) -> Dict:
     """Rigid transform between the thick series on its own slices and the thin
@@ -415,15 +452,7 @@ def register(thick, lattice, thick_valid, thin, thin_valid, origin, spacing: flo
     if int(fixed_mask.sum()) < MIN_SAMPLES:
         raise Skip(f"common coverage too small to register ({int(fixed_mask.sum())} samples of the thick series)")
 
-    def image(a, affine, dtype):
-        im = sitk.GetImageFromArray(np.ascontiguousarray(a.transpose(2, 1, 0)).astype(dtype))
-        cols = np.asarray(affine, dtype=float)[:3, :3]
-        size = np.linalg.norm(cols, axis=0)
-        im.SetSpacing(tuple(float(v) for v in size))
-        im.SetOrigin(tuple(float(v) for v in np.asarray(affine, dtype=float)[:3, 3]))
-        im.SetDirection(tuple(float(v) for v in (cols / size).ravel()))
-        return im
-
+    image = sitk_image
     f = image(np.where(thick_valid, thick, HU_CLAMP[0]), lattice, np.float32)
     m = image(np.where(thin_valid, thin, HU_CLAMP[0]), G, np.float32)
     fm, mm = image(fixed_mask, lattice, np.uint8), image(moving_mask, G, np.uint8)

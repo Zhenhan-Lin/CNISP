@@ -849,8 +849,8 @@ thresholds, the counts of the task text, the rules as data and the pure logic.
 Five scripts in `nnunet-c/diagnostics/` use it, one per step:
 `real_pairs_csv_check.py`, `real_pairs_inventory.py` (part A),
 `real_pairs_alignment.py` (part B6), `real_pairs_overlap.py` (part C) and
-`real_pairs_tables.py` (flags of part B, tables of part D). Each has a
-`--self-test`.
+`real_pairs_tables.py` (flags of part B, tables of part D). `real_pairs_b6_check.py`
+is the check of rule B6 (12.8). Each has a `--self-test`.
 
 **Rules.** Every rule that marks a pair is data in `real_pairs.py` and is printed
 by the steps that apply it, before their result. In the order of application:
@@ -862,6 +862,13 @@ pool of `orbital_ad_v6_5_gt`, in either split). `eligible` has three values:
 `yes`, `no` (with the first rule that marks the pair) and `undetermined` (no rule
 marks the pair, but one could not be decided). An undetermined pair is never
 counted as eligible. B5a to B5g are reported and decide nothing.
+
+**B6 is suspended (2026-12-22).** B6 flags 135 of 177 aligned pairs as moved. Until
+the check of 12.8 is read, B6 is computed, printed and written to `pairs_all.csv`
+(`B6_moved`, `rule_B6`), and decides nothing: it is not in the order of
+application, a pair it marks can be eligible, and a pair whose alignment was not
+computed is no STOP (S6). `SUSPENDED` in `real_pairs.py` is the one place that
+says so. The thresholds (1.0 mm, 1.0 degree) are unchanged.
 
 **STOP.** S1 a path that cannot be read; S2 and S3 a header that disagrees with
 the CSV by more than 0.05 mm (slice spacing, in-plane voxel); S4 the note and the
@@ -908,9 +915,11 @@ patient who is not found in it by name, unless you state that the atlas subjects
 are not PHOTON patients (12.6). Rule C is decided per patient. Which series of
 a pair a scan is, is reported only: by the series key of the names, and by the
 file (a scan whose image has the real path of a pair's series is that series
-under any name). The task text counts 67 thin scans behind Dataset855 and
-Dataset845; another count is a STOP of the stage-2 set unless you state the count
-(12.5).
+under any name), and by the grid (same shape and affine; another reconstruction
+of the same acquisition can lie on the same grid, so `grid` without `file` is
+written as such). Dataset855 and Dataset845 are built on 68 thin scans of 46
+subjects (your statement of 2026-12-22; the task text had the paper's 67);
+another count is a STOP of the stage-2 set.
 
 | File in `nnunet-c/real_pairs/` | What |
 |---|---|
@@ -919,6 +928,7 @@ Dataset845; another count is a STOP of the stage-2 set unless you state the coun
 | `alignment/<pair_id>.json`, `alignment.log` | part B6: one record per pair, and the log of the run |
 | `overlap.json`, `overlap_patients.csv`, `overlap_series.csv` | part C |
 | `pairs_all.csv` | part D: one row per pair |
+| `b6_check/corners.csv`, `b6_check/<pair_id>.png` | the check of B6 (12.8) |
 
 ### 12.1 Shell, branch, environment
 
@@ -995,7 +1005,7 @@ Look at: one line per pair, `[align] i/199 <pair_id> (new|kept): ...`; after the
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py
 ```
-Look at: where a mapping was looked for; `G1 ... 398 of 398`; for each of `C1 stage 1`, `C2 stage 2`, `C3 CNISP` and `C4 test subjects` the files read, the counts (for stage 2: 67 scans of 46 subjects, the same scans in Dataset855 and Dataset845; for CNISP: the pool, the split computed again and the split line of the training log), the atlas cases without a mapping, and the table of the patients of the pair list with a scan in the set (split, the pair whose thick or thin series the scan is, the file check). Then the summary table and every STOP. Last line `OVERLAP: every set was read and mapped` or `OVERLAP: written, with STOP items`.
+Look at: where a mapping was looked for; `G1 ... 398 of 398`; for each of `C1 stage 1`, `C2 stage 2`, `C3 CNISP` and `C4 test subjects` the files read, the counts (for stage 2: 68 scans of 46 subjects, the same scans in Dataset855 and Dataset845; for CNISP: the pool, the split computed again and the split line of the training log), the atlas cases without a mapping, and the table of the patients of the pair list with a scan in the set (split, the pair whose thick or thin series the scan is, the file check). Then the summary table and every STOP. Last line `OVERLAP: every set was read and mapped` or `OVERLAP: written, with STOP items`.
 
 The three overlap files are not overwritten. To run this step again, move them away first:
 
@@ -1011,12 +1021,7 @@ mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_patients.
 mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_series.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/overlap_series_first.csv
 ```
 
-This block is for the case that the step printed `STOP: ... is built on <N> scans of 46 subjects; the task text says 67 scans of 46 subjects` AND you state that `<N>` is the number of thin scans behind Dataset855 and Dataset845. The statement is printed, written to `overlap.json` and, by 12.6, to `pairs_all.csv`:
-
-```bash
-python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py --stage2-scans <N>
-```
-Look at: `number of scans STATED BY YOU` under `C2 stage 2`; the STOP line of the two datasets is gone; the table of the patients of the pair list with a scan in the stage-2 set; in the tables of `C1` and `C2`, `same file, another name` marks a scan whose image is the file of a pair's series although the two names differ (Dataset835 names its cases `<...>_CT_img<k>_<description>`), and that pair is then listed under `thick series of` or `thin series of`.
+In the tables of `C1` to `C3`, `another name` in the column `file check` marks a scan that is a series of a pair by its file or its grid although the two names differ (Dataset835 names its cases `<...>_CT_img<k>_<description>`); that pair is then listed under `thick series of` or `thin series of`, and `overlap_series.csv` has the evidence (`file`, `grid`) in the column `series_not_by_name`. Under `C2 stage 2`: `expected: 68 scans of 46 subjects`.
 
 ### 12.6 Parts B and D: the flags of every pair and the tables (reads the results of 12.3 to 12.5)
 
@@ -1031,7 +1036,7 @@ The second is for the case that 12.5 printed `atlas cases ... have no mapping to
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py --atlas-cases-are-not-photon
 ```
-Look at: the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV (path and label); `B5.` the report flags; `B6.` the moved and the borderline pairs with their numbers; `C.` the overlap per set; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application; `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
+Look at: the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV (path and label); `B5.` the report flags; `B6.` the line `B6 is SUSPENDED`, the moved and the borderline pairs with their numbers, and the pairs whose alignment was not computed; `C.` the overlap per set; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application (no row for B6; the line `B6 is not applied (SUSPENDED)` under the table says how many of the pairs left it marks); `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
 
 `pairs_all.csv` is not overwritten. To make the tables again with the other block, move the first file away:
 
@@ -1041,8 +1046,36 @@ mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/pairs_all.csv /fs
 
 ### 12.7 What I need back
 
-The printed output of 12.2, 12.3, 12.5 and 12.6, and the end of the alignment log:
+The printed output of 12.2, 12.3, 12.5, 12.6 and of the two blocks of 12.8, the seven PNG files of 12.8 (or what you see in them), and the end of the alignment log:
 
 ```bash
 tail -n 120 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/alignment.log
+```
+
+### 12.8 The check of B6 (corner voxels: headers only; overlays: reads the voxels of seven pairs; no GPU)
+
+Part a. For every pair with a tilted or oblique series, the world positions of the 8 corner voxels of each series from nibabel and from the image object the registration uses (the fixed image for the thick series, the moving image for the thin one), and the shear of each affine:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_b6_check.py --part corners
+```
+Look at: the number of pairs and of distinct thick series; in the two tables the columns `oblique deg`, `shear deg`, `corners: max |object - nibabel| mm`, `slice k in slice k` and the two `shear shift mm`; under `Summary` the objects checked, the largest difference, and how many of the tilted or oblique series have a shear in the stored affine. Last line `CORNERS: the registration's image objects hold every corner voxel where nibabel puts it` or `CORNERS: STOP`.
+
+Part b. One PNG per pair for TT0006, TT0007, TT0110, TT0015, TT0088, TT0009 and TT0119: the thin series in the world grid of the thick series with the affines as stored, on one axial, one sagittal and one coronal plane. No NIfTI is written:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_b6_check.py --part overlays
+```
+Look at: per pair the line `B6:` (what the registration reported), `planes through:`, and per plane how much of it the thin series covers, the correlation as stored and with the transform of B6; `wrote .../b6_check/<pair_id>.png`. Last line `OVERLAYS: 7 figure(s) written to ...`. In each PNG, column 3 (`as stored`): grey or white is agreement, magenta is the thick series alone, green the thin series alone, dim blue is outside the thin series; column 4 is the same with the transform of B6 applied to the thin series.
+
+Other pairs are named with `--pairs`, for example:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_b6_check.py --part overlays --pairs TT0144 TT0011
+```
+
+Neither `corners.csv` nor a PNG is overwritten. The folder:
+
+```bash
+ls -la /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/b6_check
 ```

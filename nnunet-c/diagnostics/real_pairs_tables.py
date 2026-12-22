@@ -124,18 +124,11 @@ def csv_columns(rec: Dict) -> List[str]:
         if k == "C_test_subject":
             cols.append("C_statement")
         if k == "first_rule_reason":
-            cols += [f"rule_{rid}" for rid in rp.ELIGIBILITY_ORDER]
+            cols += [f"rule_{rid}" for rid in rp.RULE_ORDER]
     return cols + ["thick_path", "thin_path"]
 
 
-def stage2_statement(ov: Dict) -> str:
-    """The number of stage-2 scans stated when the overlap was made ('' when none was)."""
-    n = ov.get("stage2_scans_stated")
-    return "" if n is None else (f"Dataset855 and Dataset845 are built on {n} thin scans "
-                                 f"({overlap.STAGE2_OPTION} {n}; the task text says {overlap.STAGE2_EXPECT[0]})")
-
-
-def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: bool, ov: Optional[Dict] = None) -> str:
+def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: bool) -> str:
     cols = csv_columns(recs[0])
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
@@ -143,9 +136,8 @@ def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: b
     for p, r in zip(pairs, recs):
         row = dict(r)
         row["B6_borderline"] = (rp.YES if r["_borderline"] else rp.NO) if r["B6_moved"] in (rp.YES, rp.NO) else ""
-        row["C_statement"] = "; ".join(s for s in (STATEMENT if atlas_not_photon else "",
-                                                   stage2_statement(ov or {})) if s)
-        for rid in rp.ELIGIBILITY_ORDER:
+        row["C_statement"] = STATEMENT if atlas_not_photon else ""
+        for rid in rp.RULE_ORDER:
             row[f"rule_{rid}"] = r["_outcomes"][rid][0]
         row["thick_path"], row["thin_path"] = p["thick_path"], p["thin_path"]
         w.writerow([_cell(row.get(c)) for c in cols])
@@ -161,10 +153,11 @@ def ids(pair_ids: Sequence[str]) -> str:
 
 def marked_table(recs: Sequence[Dict]) -> str:
     rows = []
-    for rid in rp.ELIGIBILITY_ORDER:
+    for rid in rp.RULE_ORDER:
         f = [r for r in recs if r["_outcomes"][rid][0] == rp.FAIL]
         u = [r for r in recs if r["_outcomes"][rid][0] == rp.UNKNOWN]
-        rows.append([rid, rp.RULES[rid][0], len(f), len({r["patient"] for r in f}),
+        rows.append([rid, rp.RULES[rid][0] + (", SUSPENDED" if rid in rp.SUSPENDED else ""),
+                     len(f), len({r["patient"] for r in f}),
                      len(u), len({r["patient"] for r in u})])
     return rp.table(["rule", "kind", "pairs marked", "their patients", "pairs undetermined", "their patients"], rows)
 
@@ -306,6 +299,14 @@ def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict, atl
     bl = [r for r in done if r["_borderline"]]
     print(f"\nB6. Alignment: {len(done)} of {len(recs)} pairs aligned; moved {len(mv)} pairs of "
           f"{len({r['patient'] for r in mv})} patients")
+    if "B6" in rp.SUSPENDED:
+        print(f"  B6 is SUSPENDED: it {rp.SUSPENDED['B6']}. Its flags are reported and are in pairs_all.csv "
+              f"(B6_moved, rule_B6); they do not enter 'eligible'.")
+    nc = [r for r in recs if r["B6_moved"] not in (rp.YES, rp.NO)]
+    if nc:
+        why = Counter(r["_outcomes"]["B6"][1] for r in nc)
+        print(f"  not computed: {len(nc)} pair(s) of {len({r['patient'] for r in nc})} patients ("
+              + "; ".join(f"{k} x{n}" for k, n in why.most_common()) + f"): {ids([r['pair_id'] for r in nc])}")
     print(f"  borderline (reported only): translation within {alignment.ACCURACY_MM} mm of {rp.MOVED_MM} mm or "
           f"rotation within {alignment.ACCURACY_DEG} degree of {rp.MOVED_DEG} degree, the accuracy the self-test "
           f"shows on its phantoms: {len(bl)} pair(s), {sum(r['B6_moved'] == rp.YES for r in bl)} of them flagged moved")
@@ -383,8 +384,6 @@ def run(csv_path: Path, out_dir: Path, atlas_not_photon: bool, check_counts: boo
         f"STATED BY YOU: {STATEMENT}" if atlas_not_photon else
         "no statement: a training set with atlas cases leaves rule C undetermined for every patient "
         "not found in it by name"))
-    if stage2_statement(ov):
-        print(f"[tables] stage 2: STATED BY YOU when the overlap was made: {stage2_statement(ov)}")
     print("[tables] no selection is made: every pair has a row, nothing is dropped\n")
     rp.print_rules()
     print()
@@ -397,7 +396,7 @@ def run(csv_path: Path, out_dir: Path, atlas_not_photon: bool, check_counts: boo
     recs = build(pairs, inv, al, ov, atlas_not_photon)
     stops = report(pairs, recs, inv, ov, atlas_not_photon)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(to_csv_text(pairs, recs, atlas_not_photon, ov))
+    out_path.write_text(to_csv_text(pairs, recs, atlas_not_photon))
     print(f"\n[tables] wrote {out_path} ({len(recs)} rows, {len(csv_columns(recs[0]))} columns)")
     if stops:
         print()
@@ -443,6 +442,14 @@ def _align_record(p: Dict, t=(0.1, -0.2, 0.3), rot=(0.1, 0.0, -0.2)) -> Dict:
 
 
 def self_test() -> int:
+    suspended, rp.SUSPENDED = rp.SUSPENDED, OrderedDict()      # first with every rule applied, B6 too
+    try:
+        return _self_test(suspended)
+    finally:
+        rp.SUSPENDED = suspended
+
+
+def _self_test(suspended) -> int:
     import contextlib
     import json
     import tempfile
@@ -585,7 +592,7 @@ def self_test() -> int:
         assert row("4-4.5 mm", "D4a")[2:] == ["2", "1", "1", "0", "0"], row("4-4.5 mm", "D4a")
         assert row("5 mm", "D4a")[2:] == ["16", "4", "4", "1", "1"], row("5 mm", "D4a")
         assert row("all bins", "D4a")[2:] == ["22", "7", "5", "1", "1"], row("all bins", "D4a")
-        removal = {rid: row(rid, "D4c")[1:] for rid in rp.ELIGIBILITY_ORDER}
+        removal = {rid: row(rid, "D4c")[1:] for rid in rp.deciding_rules()}
         assert removal == {"B1": ["3", "1", "19", "15", "0"], "B2": ["2", "2", "17", "13", "0"],
                            "B3": ["1", "1", "16", "12", "0"], "B4": ["1", "1", "15", "11", "0"],
                            "ISO": ["4", "2", "11", "9", "0"], "B6": ["1", "1", "10", "8", "1"],
@@ -630,6 +637,33 @@ def self_test() -> int:
         (out / rp.PAIRS_CSV.name).unlink()
         print("[self-test] without the statement: a patient found by name is decided, every other pair is "
               "'undetermined' (never eligible), and the STOP names the option: OK")
+
+        # ── B6 suspended: computed and reported, decides nothing ──────
+        rp.SUSPENDED = OrderedDict([("B6", "decides nothing (self-test)")])
+        assert rp.deciding_rules() == ("B1", "B2", "B3", "B4", "ISO", "C")
+        code, text = call(True)
+        assert code == 2, code                                 # p20 (S2) is still a STOP item
+        got = {t["pair_id"]: t for t in csv.DictReader(io.StringIO((out / rp.PAIRS_CSV.name).read_text()))}
+        assert (got["p15"]["eligible"], got["p15"]["first_rule"], got["p15"]["B6_moved"], got["p15"]["rule_B6"]) \
+            == ("yes", "", "yes", "fail"), got["p15"]
+        assert (got["p18"]["eligible"], got["p18"]["B6_moved"], got["p18"]["rule_B6"], got["p18"]["stop"]) \
+            == ("yes", "not computed", "undetermined", ""), got["p18"]
+        assert sorted(k for k, t in got.items() if t["eligible"] == "yes") == \
+            ["p01", "p02", "p03", "p13", "p14", "p15", "p18", "p20", "p22"]
+        lines = text.splitlines()
+        assert row("all bins", "D4a")[2:] == ["22", "9", "7", "0", "0"], row("all bins", "D4a")
+        i = next(k for k, ln in enumerate(lines) if ln.startswith("D4c"))
+        d4c = [ln.split()[0] for ln in lines[i + 3:i + 10] if ln.strip()]
+        assert d4c == ["(all", "B1", "B2", "B3", "B4", "ISO", "C"], d4c
+        assert "of the 9 pairs left after the last rule: 9 eligible (7 patients) and 0 undetermined" in text
+        assert "B6 is not applied (SUSPENDED): of the 9 pairs left, it marks 1 and could not be computed for 1" in text
+        assert "B6   [moved, SUSPENDED]" in text and "B6 is SUSPENDED: it decides nothing (self-test)" in text
+        assert "not computed: 1 pair(s) of 1 patients (alignment not computed: no common coverage x1): p18" in text
+        assert "STOP: S6" not in text and "moved 1 pairs of 1 patients" in text
+        (out / rp.PAIRS_CSV.name).unlink()
+        rp.SUSPENDED = suspended
+        print("[self-test] a suspended rule (B6) is computed, reported and written, and decides nothing: a moved "
+              "pair and one whose alignment was not computed are eligible, and S6 is no STOP: OK")
 
         # ── results of another pair list, or missing ──────────────────
         f18 = alignment.record_path("p18", out / rp.ALIGN_DIR.name)

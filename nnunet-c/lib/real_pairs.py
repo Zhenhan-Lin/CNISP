@@ -163,7 +163,18 @@ RULES = OrderedDict([
            "the patient has a scan in Dataset835, among the stage-2 scans (Dataset855/845) or in "
            "the CNISP pool of orbital_ad_v6_5_gt, in either split")),
 ])
-ELIGIBILITY_ORDER = tuple(RULES)                        # the order the rules are applied in
+RULE_ORDER = tuple(RULES)                               # the order the rules are applied in
+# Rules that are computed and reported but decide nothing, with the reason.
+# 2026-12-22: "B6 decides nothing until you have checked it" - 135 of 177 aligned
+# pairs are flagged moved; real_pairs_b6_check.py is that check.
+SUSPENDED = OrderedDict([
+    ("B6", "decides nothing until the alignment is checked (12.8: real_pairs_b6_check.py); stated 2026-12-22"),
+])
+
+
+def deciding_rules() -> Tuple[str, ...]:
+    """The rules that decide 'eligible', in the order of application."""
+    return tuple(r for r in RULE_ORDER if r not in SUSPENDED)
 
 REPORT_RULES = OrderedDict([
     ("B5a", "an oblique reformat: a description containing "
@@ -206,8 +217,10 @@ def print_rules(out=None) -> None:
     out = out or sys.stdout
     print("Rules (in the code before it ran):", file=out)
     for rid, (kind, text) in RULES.items():
-        print(f"  {rid:<4} [{kind}] {text}", file=out)
-    print("  order of application for 'eligible' and 'first rule': " + " > ".join(ELIGIBILITY_ORDER),
+        print(f"  {rid:<4} [{kind}{', SUSPENDED' if rid in SUSPENDED else ''}] {text}", file=out)
+    for rid, why in SUSPENDED.items():
+        print(f"  {rid} is SUSPENDED: it is computed and reported, and {why}", file=out)
+    print("  order of application for 'eligible' and 'first rule': " + " > ".join(deciding_rules()),
           file=out)
     print("  a pair is eligible when no rule above marks it; a rule that cannot be decided makes the "
           "pair 'undetermined', never 'eligible'", file=out)
@@ -945,7 +958,8 @@ def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
         why = a.get("error") or "no alignment record"
         rec["B6_moved"] = "not computed"
         outcomes["B6"] = (UNKNOWN, f"alignment not computed: {why}")
-        stops.append(f"S6: {why}")
+        if "B6" not in SUSPENDED:
+            stops.append(f"S6: {why}")
     for c in cols:
         rec[c] = a.get(c) if a.get("status") == "ok" else None
     rec["alignment_notes"] = "; ".join(a.get("notes") or [])
@@ -972,14 +986,15 @@ def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
         outcomes["C"] = (PASS, "")
 
     # ── eligibility ──────────────────────────────────────────────────
-    outcomes = OrderedDict((r, outcomes[r]) for r in ELIGIBILITY_ORDER)
-    eligible, first, why = eligibility(outcomes)
+    outcomes = OrderedDict((r, outcomes[r]) for r in RULE_ORDER)        # every rule, suspended ones too
+    deciding = OrderedDict((r, outcomes[r]) for r in deciding_rules())
+    eligible, first, why = eligibility(deciding)
     rec["eligible"] = eligible
     rec["first_rule"] = first
     rec["first_rule_reason"] = why
 
     def others_pass(skip):
-        return all(o == PASS for r, (o, _) in outcomes.items() if r != skip)
+        return all(o == PASS for r, (o, _) in deciding.items() if r != skip)
 
     splits = {s: ov["splits"].get(s, "") for s in OVERLAP_SETS if ov["status"].get(s) == "ok"}
     all_known = len(splits) == len(OVERLAP_SETS)
@@ -1031,7 +1046,7 @@ def removal_table(recs: Sequence[Dict]) -> str:
     left = list(recs)
     n0, p0 = n_pairs_patients(left)
     rows = [["(all pairs)", "", "", str(n0), str(p0), ""]]
-    for rid in ELIGIBILITY_ORDER:
+    for rid in deciding_rules():
         gone = [r for r in left if r["_outcomes"][rid][0] == FAIL]
         unknown = sum(r["_outcomes"][rid][0] == UNKNOWN for r in left)
         before = {r["patient"] for r in left}
@@ -1044,7 +1059,10 @@ def removal_table(recs: Sequence[Dict]) -> str:
     return (table(["rule", "pairs removed", "patients removed", "pairs left", "patients left",
                    "undetermined here"], rows)
             + f"\n  of the {len(left)} pairs left after the last rule: {e} eligible ({ep} patients) and "
-              f"{u} undetermined ({up} patients; a rule could not be decided for them, they are not eligible)")
+              f"{u} undetermined ({up} patients; a rule could not be decided for them, they are not eligible)"
+            + "".join(f"\n  {rid} is not applied (SUSPENDED): of the {len(left)} pairs left, it marks "
+                      f"{sum(r['_outcomes'][rid][0] == FAIL for r in left)} and could not be computed for "
+                      f"{sum(r['_outcomes'][rid][0] == UNKNOWN for r in left)}" for rid in SUSPENDED))
 
 
 def bin_table(recs: Sequence[Dict], pick=lambda r: r["eligible"] == YES) -> str:
