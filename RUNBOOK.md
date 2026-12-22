@@ -850,7 +850,8 @@ Five scripts in `nnunet-c/diagnostics/` use it, one per step:
 `real_pairs_csv_check.py`, `real_pairs_inventory.py` (part A),
 `real_pairs_alignment.py` (part B6), `real_pairs_overlap.py` (part C) and
 `real_pairs_tables.py` (flags of part B, tables of part D). `real_pairs_b6_check.py`
-is the check of rule B6 (12.8). Each has a `--self-test`.
+is the check of rule B6 (12.8), `real_pairs_tilt_check.py` asks the DICOM files how the tilted
+thick series are stacked (12.9). Each has a `--self-test`.
 
 **Rules.** Every rule that marks a pair is data in `real_pairs.py` and is printed
 by the steps that apply it, before their result. In the order of application:
@@ -929,6 +930,7 @@ another count is a STOP of the stage-2 set.
 | `overlap.json`, `overlap_patients.csv`, `overlap_series.csv` | part C |
 | `pairs_all.csv` | part D: one row per pair |
 | `b6_check/corners.csv`, `b6_check/<pair_id>.png` | the check of B6 (12.8) |
+| `tilt_check/dicom.csv`, `tilt_check/<pair_id>.png` | the stacking of the tilted thick series (12.9) |
 
 ### 12.1 Shell, branch, environment
 
@@ -1078,4 +1080,42 @@ Neither `corners.csv` nor a PNG is overwritten. The folder:
 
 ```bash
 ls -la /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/b6_check
+```
+
+### 12.9 How the tilted thick series are stacked (DICOM tags and NIfTI headers; the overlays read voxels; no GPU)
+
+12.8 found that every tilted series is stored as a rotated orthogonal grid, and that a tilted thick series does not coincide with its axial thin series. A CT acquired with a tilted gantry has slices that advance along the table axis: a sheared grid. This check asks the DICOM. B6 stays suspended; nothing here changes a NIfTI: the corrected geometry exists in memory only.
+
+Part 1 needs `pydicom`. Whether it is installed:
+
+```bash
+python3 -c "import pydicom; print(pydicom.__version__)"
+```
+Look at: a version number. On `ModuleNotFoundError`, installing it is your decision (`pip install pydicom` in this environment); without it the next block prints which folders lie beside the NIFTI folders and stops.
+
+Part 1. For every tilted thick series, the files beside its NIFTI folder are read with pydicom (`stop_before_pixels`, geometry tags only): ImageOrientationPatient, and ImagePositionPatient of the first and the last slice:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tilt_check.py --part dicom
+```
+Look at: the line `Folders beside their NIFTI folder`; `Rule:`; in the table `DICOM slices`, `first to last slice: x mm`, `y mm`, `z mm`, `verdict` (`table axis`: x and y within 0.1 mm, the slices advance along z; `slice normal`: an orthogonal stack; `no DICOM`), `stored affine: last slice off by mm` and `same voxel array`; the table `Per bin` (pairs with a tilted thick series, and their verdicts); `Summary`. Last line `TILT: N of M tilted thick series advance along the table axis by their DICOM; K have no DICOM that says`.
+
+Part 2. Only for the pairs whose tilted thick series has no DICOM that settles it: one PNG per pair, the thin series in the grid of the thick series as stored and with the slice axis of the thick series turned onto the table axis (two steps, because without DICOM the step is not known):
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tilt_check.py --part overlays
+```
+Look at: `shown here:` (0 when the DICOM settles every series: then there is nothing to do); per pair and plane the correlation `as stored` and under each corrected geometry; the closing table `Mean correlation over the three planes`. Last line `TILT OVERLAYS: N figure(s) written to ...`.
+
+A pair whose DICOM settles it can still be shown by naming it; its corrected geometry is then the slice axis of the DICOM:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tilt_check.py --part overlays --pairs TT0015 TT0088 TT0119
+```
+Look at: per plane the correlation `as stored` against `slice axis of the DICOM`.
+
+Neither `dicom.csv` nor a PNG is overwritten. I cannot read files on masi-55: send the printed output, and the PNG files themselves in the chat.
+
+```bash
+ls -la /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/tilt_check
 ```
