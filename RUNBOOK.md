@@ -581,6 +581,18 @@ tail -f /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/logs/train_single_stage
 ```
 Look at: the gate lines and `smoke test PASS`; `modules, host, GPU and versions recorded: .../runs/train_fold0_....json`; the exported `CORRECTOR_*` values (B's record); the `nnUNetv2_train 855 3d_fullres 0 -p nnUNetPlansFinetuneSingle -tr nnUNetTrainer_OrbitalSingleStage -pretrained_weights` line, whose file is the Dataset835 fold-2 `checkpoint_final.pth`; `This split has ... training and ... validation cases.` with the counts of B's log; then `Epoch 0`. At the end: `Training done.` and `[train-S] done:`. Ctrl-C ends `tail`, not the training. The next steps do not wait for it.
 
+This file can stay at the line `using pin_memory on device 0` for the whole training: the output of `nnUNetv2_train` into a file is buffered, and the line `################### Done ###################` above it ends the list of the pretrained weights, not the training. The epochs are in nnU-Net's own log in the fold folder, written as they happen (its name carries the start time):
+
+```bash
+ls -t /fs5/p_masi/linz18/EyeSegmentation/nnUNet_results/Dataset855_PHOTON_CT_CORR_B_stacked/nnUNetTrainer_OrbitalSingleStage__nnUNetPlansFinetuneSingle__3d_fullres/fold_0/
+```
+Look at: the newest `training_log_<date>.txt`; its name replaces `<training_log>` in the next block.
+
+```bash
+tail -n 12 /fs5/p_masi/linz18/EyeSegmentation/nnUNet_results/Dataset855_PHOTON_CT_CORR_B_stacked/nnUNetTrainer_OrbitalSingleStage__nnUNetPlansFinetuneSingle__3d_fullres/fold_0/<training_log>
+```
+Look at: the last `Epoch <n>` with its time stamp, losses, pseudo Dice and epoch time; the training runs to the epoch count of B's record whether or not a new best value appears; the last line of a finished training is `Training done.`
+
 Only if the training was interrupted (the log ends without `Training done.`):
 
 ```bash
