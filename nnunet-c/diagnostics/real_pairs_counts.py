@@ -16,13 +16,15 @@ alignment was not computed for want of common coverage is excluded.
       rotation below 2 degrees (in E1b the thin reference would be moved by
       that rigid transform).
 
-Each under three overlap rules: C as it is; C limited to stage 2, CNISP and
+Each under these overlap rules: C as it is; C limited to stage 2, CNISP and
 the pairs whose own thick or thin series is a Dataset835 scan (found by name,
 file or grid) of the train split of the fold the stage-1 model was trained on
-(the validation split did not train checkpoint_final); no C.
+(the validation split did not train checkpoint_final); the same with a
+Dataset835 series in either split (the rule of the E1b selection,
+real_pairs_selection.py); no C.
 
-Atlas cases of a training set are not PHOTON patients by the statement of
-2026-12-22 (``rp.ATLAS_STATEMENT``), which is printed with the counts.
+No atlas case is a PHOTON patient by the statement of 2026-12-22
+(``rp.ATLAS_STATEMENT``), which is printed with the counts.
 
 Read: the pair list, ``pairs_all.csv`` and the three results it was made from
 (series inventory, alignment records, ``overlap.json``). ``pairs_all.csv`` is
@@ -64,6 +66,7 @@ STEPS = BASE_RULES + ("B5e", "COV")
 LIMITED_PATIENT_SETS = ("stage2", "cnisp")      # the patient in the set, any scan
 LIMITED_SERIES_SETS = ("835",)                  # only the pair's own thick or thin series, train split only
 ALL_BINS = "all three bins"
+LIMITED_EITHER = "C limited, either split"      # the overlap rule of the E1b selection
 
 STEP_TEXT = OrderedDict([
     ("B5e", "here it EXCLUDES the pair (stated 2026-12-22: pairs with a tilted series are excluded): "
@@ -82,6 +85,9 @@ OVERLAP_RULES = OrderedDict([
                   "pair's own thick or thin series is a Dataset835 scan (by name, file or grid) in the train "
                   "split of the fold; a series in the validation split only does not count (the validation "
                   "split did not train checkpoint_final), nor do other Dataset835 scans of the patient"),
+    (LIMITED_EITHER, "the patient has a scan among the stage-2 scans or in the CNISP pool, or the pair's own "
+                     "thick or thin series is a Dataset835 scan (by name, file or grid), each in either split; "
+                     "other Dataset835 scans of the patient do not count"),
     ("no C", "no overlap rule"),
 ])
 
@@ -126,12 +132,17 @@ def overlap_outcome(rec: Dict, rule: str) -> Tuple[str, str]:
         return rp.PASS, ""
     if rule == "C":
         return rec["_outcomes"]["C"]
-    assert rule == "C limited", rule
+    assert rule in ("C limited", LIMITED_EITHER), rule
+    train_only = rule == "C limited"
     hit = [f"patient in {s} ({rec[f'C_{s}']})" for s in LIMITED_PATIENT_SETS
            if rec[f"C_{s}"] not in ("none", "undetermined")]
-    hit += [f"own {'+'.join(roles)} series in the train split of {s}" for s in LIMITED_SERIES_SETS
-            for roles in [[role for role, split in rp.own_series(rec[f"C_{s}_series"]).items()
-                           if rp.in_train(split)]] if roles]
+    for s in LIMITED_SERIES_SETS:
+        own = OrderedDict((role, split) for role, split in rp.own_series(rec[f"C_{s}_series"]).items()
+                          if rp.in_train(split) or not train_only)
+        if own and train_only:
+            hit.append(f"own {'+'.join(own)} series in the train split of {s}")
+        elif own:
+            hit.append("own " + ", ".join(f"{role} series ({split})" for role, split in own.items()) + f" in {s}")
     if hit:
         return rp.FAIL, "; ".join(hit)
     unknown = [s for s in LIMITED_PATIENT_SETS + LIMITED_SERIES_SETS if rec[f"C_{s}"] == "undetermined"]
@@ -336,16 +347,14 @@ def run(csv_path: Path, out_dir: Path, listing: bool = False) -> int:
     print(f"[counts] pair list {csv_path} (sha256 {ss.sha256_file(csv_path)[:16]}), code {ss.git_head()}")
     print(f"[counts] {stored} ({len(recs)} rows) is what the current code makes of the series inventory, the "
           f"alignment records and overlap.json (code {ov.get('code', '?')}): checked, cell by cell")
-    print("[counts] atlas cases of the training sets (rules 'C' and 'C limited' rest on this): "
-          + (tables.statement(ov) or "none in a training set"))
-    if overlap.test_note(ov["sets"]["test"]):
-        print(f"[counts] test subjects: {overlap.test_note(ov['sets']['test'])}")
+    print("[counts] atlas cases (rules 'C' and 'C limited' rest on this): "
+          + (tables.statement(ov) or "none in a set"))
     print("[counts] read only: nothing is written, no rule of pairs_all.csv changes, B6 stays suspended\n")
     return report(recs, ov, listing)
 
 
 # ── self-test (synthetic results in a temporary folder) ──────────────
-def _fixture(tmp: Path, cnisp_not_read: bool = False):
+def _fixture(tmp: Path, cnisp_not_read: bool = False, notes: Dict[str, List[str]] = None):
     """20 pairs of 16 patients whose counts are worked out by hand in self_test."""
     import contextlib
     import json
@@ -386,6 +395,8 @@ def _fixture(tmp: Path, cnisp_not_read: bool = False):
                         ("q12", (0.0, 3.0, 0.0), (0.0, 0.0, 1.5)), ("q19", (0.0, 0.0, 10.0), (0.0, 0.0, 0.0)),
                         ("q20", (0.0, 0.0, 9.99), (1.99, 0.0, 0.0))):
         al[pid] = tables._align_record(by_id[pid], t=t, rot=rot)
+    for pid, text in (notes or {}).items():
+        al[pid]["notes"] = list(text)
     for pid, why in (("q07", f"{NO_COVERAGE} (the common box is [200.0, 200.0, 4.0] mm)"),
                      ("q17", "ValueError: intensities that are not HU")):
         al[pid] = {"pair_id": pid, "thick_path": by_id[pid]["thick_path"], "thin_path": by_id[pid]["thin_path"],
@@ -446,9 +457,15 @@ def self_test() -> int:
 
     # 'C limited', pair by pair: stage 2 and CNISP by patient in either split; Dataset835 by the pair's own
     # series, and only in the train split
-    def limited(series_835="", **cols):
+    def limited(series_835="", rule="C limited", **cols):
         rec = dict({"C_835": "none", "C_stage2": "none", "C_cnisp": "none"}, **cols)
-        return overlap_outcome(dict(rec, C_835_series=series_835), "C limited")
+        return overlap_outcome(dict(rec, C_835_series=series_835), rule)
+    assert limited("thick series (val)", LIMITED_EITHER, C_835="val") == (rp.FAIL, "own thick series (val) in 835")
+    assert limited("thick series (val); thin series (train)", LIMITED_EITHER, C_835="train+val") == \
+        (rp.FAIL, "own thick series (val), thin series (train) in 835")
+    assert limited("3 other scan(s) of the patient", LIMITED_EITHER, C_835="train") == (rp.PASS, "")
+    assert limited(rule=LIMITED_EITHER, C_stage2="val")[0] == rp.FAIL
+    assert limited(rule=LIMITED_EITHER, C_cnisp="undetermined")[0] == rp.UNKNOWN
     assert limited("thick series (train); 1 other scan(s) of the patient", C_835="train") == \
         (rp.FAIL, "own thick series in the train split of 835")
     assert limited("thick series (val)", C_835="val") == (rp.PASS, "")
@@ -460,8 +477,9 @@ def self_test() -> int:
     assert limited("thick series (val)", C_835="val", C_cnisp="train")[0] == rp.FAIL
     assert limited(C_cnisp="undetermined")[0] == rp.UNKNOWN and limited(C_835="undetermined")[0] == rp.UNKNOWN
     assert limited("thick series (train)", C_835="train", C_cnisp="undetermined")[0] == rp.FAIL
-    print("[self-test] 'C limited' pair by pair: a Dataset835 scan counts only as the pair's own series in the "
-          "train split; stage 2 and CNISP by patient in either split: OK")
+    print("[self-test] 'C limited' pair by pair: a Dataset835 scan counts only as the pair's own series, in the "
+          "train split, or in either split under 'C limited, either split'; stage 2 and CNISP by patient in "
+          "either split: OK")
 
     def call(csv_path, out, **kw):
         buf, err = io.StringIO(), io.StringIO()
@@ -522,6 +540,9 @@ def self_test() -> int:
             # q10 (own thin series in the validation split of 835) is not marked: 3 mm M2 is q01 q10 q20
             "'C limited'": {"3 mm": "1 1 3 3 2 0 0", "4-4.5 mm": "1 1 1 1 0 1 0", "5 mm": "2 2 3 2 1 2 0",
                             ALL_BINS: "4 3 7 5 3 3 0"},
+            # either split: q10 is marked again
+            f"'{LIMITED_EITHER}'": {"3 mm": "1 1 2 2 1 1 0", "4-4.5 mm": "1 1 1 1 0 1 0", "5 mm": "2 2 3 2 1 2 0",
+                                    ALL_BINS: "4 3 6 4 2 4 0"},
             "'C'": {"3 mm": "1 1 2 2 1 1 0", "4-4.5 mm": "1 1 1 1 0 1 0", "5 mm": "1 1 2 1 1 3 0",
                     ALL_BINS: "3 2 5 3 2 5 0"},
         }
@@ -531,15 +552,18 @@ def self_test() -> int:
             assert {b: " ".join(v) for b, v in got.items()} == by_bin, (rule, got)
         assert ("835: pairs whose own thick series is a scan of the set 1 (in the train split 1), own thin "
                 "series 1 (train 0), either 2 (train 1); of the 2 found by file or grid under another name 1") in text
-        assert f"cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}" in text
-        assert "[counts] test subjects: not determined: no mapping from the 25 atlas_orbit cases to PHOTON " \
-               "patients; 0 of 25 test images are on the grid of a pair series" in text
+        assert (f"[counts] atlas cases (rules 'C' and 'C limited' rest on this): cnisp: 6 atlas cases (3 scans): "
+                f"{rp.ATLAS_RECORD}; test: 25 atlas cases (25 scans): {rp.ATLAS_RECORD}") in text
         row = next(ln for ln in lines if ln.strip().startswith("q10 "))
-        assert "moved, in M2" in row and "marked: patient in 835 (val)" in row and row.rstrip().endswith("pass"), row
+        assert "moved, in M2" in row and "marked: patient in 835 (val)" in row \
+            and row.split("marked: patient in 835 (val)")[1].split(None, 1) == \
+            ["pass", "marked: own thin series (val) in 835"], row
         row = next(ln for ln in lines if ln.strip().startswith("q09 "))
-        assert row.rstrip().endswith("marked: own thick series in the train split of 835"), row
+        assert "marked: own thick series in the train split of 835" in row \
+            and row.rstrip().endswith("marked: own thick series (train) in 835"), row
         row = next(ln for ln in lines if ln.strip().startswith("q08 "))
-        assert "not moved (M1)" in row and "marked: patient in 835 (train)" in row and row.rstrip().endswith("pass"), row
+        assert "not moved (M1)" in row and "marked: patient in 835 (train)" in row \
+            and row.split("marked: patient in 835 (train)")[1].split() == ["pass", "pass"], row
         assert next(ln for ln in lines if ln.strip().startswith("q19 ")).split()[4:7] == ["moved", "beyond", "M2"]
         assert "COUNTS: printed, nothing was written; NOT DETERMINED for 1 pair(s) of the base" in lines[-1]
         print("[self-test] 20 synthetic pairs: the base in order, B6 per bin, and M1 and M2 per bin under the "
@@ -572,16 +596,17 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         csv_path, out, _ = _fixture(Path(tmp), cnisp_not_read=True)
         code, text = call(csv_path, out)
-        assert code == 2 and "none in a training set" in text
+        assert code == 2 and "rest on this): test: 25 atlas cases" in text
         lines = text.splitlines()
-        for rule in ("'C'", "'C limited'"):
+        for rule, marked in (("'C'", ["4", "9"]), ("'C limited'", ["2", "11"]), (f"'{LIMITED_EITHER}'", ["3", "10"])):
             got = numbers(text, next(ln for ln in lines if f"Overlap rule {rule}:" in ln))
-            # decided only where another set marks the pair: q08 q09 q10 q11 under C, q09 q11 under C limited
+            # decided only where another set marks the pair: q08 q09 q10 q11 under C, q09 q11 under C limited,
+            # q09 q10 q11 under C limited with either split
             assert got[ALL_BINS][:4] == ["0", "0", "0", "0"], (rule, got)
-            assert got[ALL_BINS][5:] == (["4", "9"] if rule == "'C'" else ["2", "11"]), (rule, got)
+            assert got[ALL_BINS][5:] == marked, (rule, got)
         got = numbers(text, next(ln for ln in lines if "Overlap rule 'no C':" in ln))
         assert " ".join(got[ALL_BINS]) == "6 5 10 8 4 0 0", got
-        assert "an overlap rule cannot decide 20 pair-rule case(s)" in lines[-1], lines[-1]
+        assert "an overlap rule cannot decide 30 pair-rule case(s)" in lines[-1], lines[-1]
         print("[self-test] with a training set that could not be read, the overlap rules decide only the "
               "pairs another set marks; the other pairs are 'undetermined' and counted nowhere: OK")
 

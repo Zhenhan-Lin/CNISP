@@ -852,7 +852,8 @@ Five scripts in `nnunet-c/diagnostics/` use it, one per step:
 `real_pairs_tables.py` (flags of part B, tables of part D). `real_pairs_b6_check.py`
 is the check of rule B6 (12.8), `real_pairs_tilt_check.py` asks the DICOM files how the tilted
 thick series are stacked (12.9), `real_pairs_counts.py` counts what is left when the tilted pairs
-are excluded (12.10). Each has a `--self-test`.
+are excluded (12.10), `real_pairs_selection.py` writes the selection for E1b
+(12.11). Each has a `--self-test`.
 
 **Rules.** Every rule that marks a pair is data in `real_pairs.py` and is printed
 by the steps that apply it, before their result. In the order of application:
@@ -912,12 +913,14 @@ second copy of a naming rule exists. Two gates: G1, every series of the pair lis
 is read as the patient and session the CSV names; G2, every case name of a set is
 read. A set that fails a gate is `STOP` and its overlap is undetermined, never
 "none". No file of the repository maps an atlas case (`atlas_<file stem>`) to a
-PHOTON patient. The atlas cases of a training set (80 cases, 40 scans of the CNISP
-pool) are recorded as not overlapping on your statement of 2026-12-22 that the
-atlas cases are not PHOTON patients, not on a mapping; the statement is printed
-with every result that uses it and is the column `C_statement` of `pairs_all.csv`.
-The overlap with the 25 test subjects is not determined; no model is trained on
-them, so it marks no pair and is a note, not a STOP. Rule C is decided per patient. Which series of
+PHOTON patient. The atlas cases of the CNISP pool (80 cases, 40 scans) and of the
+test set (25 cases) are recorded as not overlapping on your statement of
+2026-12-22 that no atlas case (`atlas_*` of the CNISP pool or of the test set) is
+a PHOTON patient, not on a mapping; the statement is printed with every result
+that uses it and is the column `C_statement` of `pairs_all.csv`. There is no
+option for it: the scripts take no `--atlas-cases-are-not-photon` any more. No
+model is trained on the test subjects, so they mark no pair. Rule C is decided
+per patient. Which series of
 a pair a scan is, is reported only: by the series key of the names, and by the
 file (a scan whose image has the real path of a pair's series is that series
 under any name), and by the grid (same shape and affine; another reconstruction
@@ -1011,7 +1014,7 @@ Look at: one line per pair, `[align] i/199 <pair_id> (new|kept): ...`; after the
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_overlap.py
 ```
-Look at: where a mapping was looked for; `G1 ... 398 of 398`; for each of `C1 stage 1`, `C2 stage 2`, `C3 CNISP` and `C4 test subjects` the files read, the counts (for stage 2: 68 scans of 46 subjects, the same scans in Dataset855 and Dataset845; for CNISP: the pool, the split computed again and the split line of the training log), the atlas cases without a mapping with their `note:` (C3: recorded as not overlapping on your statement of 2026-12-22; C4: `not determined: no mapping from the 25 atlas_orbit cases to PHOTON patients; 0 of 25 test images are on the grid of a pair series`), and the table of the patients of the pair list with a scan in the set (split, the pair whose thick or thin series the scan is, the file check). Then the summary table and every STOP. Last line `OVERLAP: written; every set was read (atlas cases: the notes of C3 and C4)` or `OVERLAP: written, with STOP items`.
+Look at: where a mapping was looked for; `G1 ... 398 of 398`; for each of `C1 stage 1`, `C2 stage 2`, `C3 CNISP` and `C4 test subjects` the files read, the counts (for stage 2: 68 scans of 46 subjects, the same scans in Dataset855 and Dataset845; for CNISP: the pool, the split computed again and the split line of the training log), the atlas cases without a mapping with their `note:` (C3 and C4: `recorded as not overlapping on your statement of 2026-12-22 ...`; C4 also `By grid: 0 of 25 test images are on the grid of a pair series`), and the table of the patients of the pair list with a scan in the set (split, the pair whose thick or thin series the scan is, the file check). Then the summary table and every STOP. Last line `OVERLAP: written; every set was read (atlas cases: the notes of C3 and C4)` or `OVERLAP: written, with STOP items`.
 
 The three overlap files are not overwritten. To run this step again, move them away first:
 
@@ -1034,7 +1037,7 @@ In the tables of `C1` to `C3`, `another name` in the column `file check` marks a
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py
 ```
-Look at: the line `[tables] atlas cases of a training set: recorded as not overlapping on your statement of 2026-12-22 ...`; the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV (path and label); `B5.` the report flags; `B6.` the line `B6 is SUSPENDED`, the moved and the borderline pairs with their numbers, and the pairs whose alignment was not computed; `C.` the overlap per set, the line `cnisp: 80 atlas cases (40 scans): recorded as not overlapping on your statement ...` and the line `note, test: not determined ...`; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application (no row for B6; the line `B6 is not applied (SUSPENDED)` under the table says how many of the pairs left it marks); `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
+Look at: the line `[tables] atlas cases: recorded as not overlapping on your statement of 2026-12-22 ...`; the rules; the counts of the task text, all `ok`; `B.` the pairs each rule marks, the pairs excluded by B1 to B4 with their evidence, and what the sidecars mark beyond the CSV (path and label); `B5.` the report flags; `B6.` the line `B6 is SUSPENDED`, the moved and the borderline pairs with their numbers, and the pairs whose alignment was not computed; `C.` the overlap per set, the line `cnisp: 80 atlas cases (40 scans): recorded as not overlapping on your statement ...` and the line `test: 25 atlas cases (25 scans): recorded as not overlapping on your statement ...`; `D4a` per bin the eligible pairs and patients (and the undetermined ones); `D4b` per patient the eligible pairs in each bin; `D4c` the pairs and patients each rule removes, in the order of application (no row for B6; the line `B6 is not applied (SUSPENDED)` under the table says how many of the pairs left it marks); `D4d` per bin what each alternative would add alone; `A3.` the series whose header disagrees with the CSV; the STOP items; `Not determined`; `[tables] wrote .../pairs_all.csv (199 rows, ...)`. Last line `TABLES: written; every rule was decided for every pair` or `TABLES: written, with STOP items`.
 
 `pairs_all.csv` is not overwritten. To make the tables again, move the first file away:
 
@@ -1120,13 +1123,14 @@ ls -la /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/tilt_check
 
 Stated 2026-12-22: no per-slice comparison and no tilt correction; pairs with a tilted series are excluded instead. This is a count only. It changes no rule of `pairs_all.csv`, B6 stays suspended with its threshold, and no file is written.
 
-The base, in this order: B1, B2, B3, B4 and ISO as `pairs_all.csv` has them; then B5e (the thick or the thin series tilted or oblique by more than 0.5 degree) excludes the pair; then a pair whose alignment was not computed for want of common coverage is excluded. On that base, per bin, pairs and patients for M1 (B6 `not moved` only) and M2 (M1 plus the pairs whose B6 result is a translation below 10 mm with a rotation below 2 degree; in E1b the thin reference would be moved by that rigid transform), each under three overlap rules:
+The base, in this order: B1, B2, B3, B4 and ISO as `pairs_all.csv` has them; then B5e (the thick or the thin series tilted or oblique by more than 0.5 degree) excludes the pair; then a pair whose alignment was not computed for want of common coverage is excluded. On that base, per bin, pairs and patients for M1 (B6 `not moved` only) and M2 (M1 plus the pairs whose B6 result is a translation below 10 mm with a rotation below 2 degree; in E1b the thin reference would be moved by that rigid transform), each under these overlap rules:
 
 - `C` as it is: the patient has a scan in Dataset835, among the stage-2 scans or in the CNISP pool, in either split.
 - `C limited`: the patient has a scan among the stage-2 scans or in the CNISP pool (either split), or the pair's own thick or thin series is a Dataset835 scan (by name, file or grid) in the train split of fold 2. A series in the validation split only does not count: the validation split did not train `checkpoint_final`. Other Dataset835 scans of the patient do not count.
+- `C limited, either split`: as `C limited`, but the pair's own Dataset835 series counts in either split. This is the overlap rule of the E1b selection (12.11).
 - `no C`.
 
-The atlas cases of the CNISP pool are not PHOTON patients by your statement of 2026-12-22; `C` and `C limited` rest on it and the count prints it.
+No atlas case is a PHOTON patient by your statement of 2026-12-22; the overlap rules rest on it and the count prints it.
 
 `pairs_all.csv` must be the one the current code makes of the current `overlap.json` (series matched by file and grid). The count checks that first, cell by cell, and stops with the command to run when the file is older. An `overlap.json` written since 2026-12-22 (code `eabb80f` or later) is used as it is. If `pairs_all.csv` exists and is older, move it away:
 
@@ -1144,7 +1148,7 @@ The count:
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_counts.py
 ```
-Look at: the line `[counts] ... pairs_all.csv (199 rows) is what the current code makes of ...`; the lines `[counts] atlas cases of the training sets ...` and `[counts] test subjects: not determined ...`; the rules; `1.` the pairs and patients each step removes and what is left per bin, the line `B5e removes N pair(s)`, and `NOT DETERMINED` if a step could not be decided for a pair; `2.` B6 of the pairs of the base per bin; `3.` how many pairs have their own thick or thin series in each training set, how many of those series are in the train split, and how many were found by file or grid under another name; `4.` to `6.` per bin `M1 pairs`, `M1 patients`, `M2 pairs`, `M2 patients` under each overlap rule, with the pairs the rule marks and the pairs it cannot decide. Last line `COUNTS: printed, nothing was written; every step and rule was decided for every pair`, or the same with `NOT DETERMINED`.
+Look at: the line `[counts] ... pairs_all.csv (199 rows) is what the current code makes of ...`; the line `[counts] atlas cases ...`; the rules; `1.` the pairs and patients each step removes and what is left per bin, the line `B5e removes N pair(s)`, and `NOT DETERMINED` if a step could not be decided for a pair; `2.` B6 of the pairs of the base per bin; `3.` how many pairs have their own thick or thin series in each training set, how many of those series are in the train split, and how many were found by file or grid under another name; `4.` to `7.` per bin `M1 pairs`, `M1 patients`, `M2 pairs`, `M2 patients` under each overlap rule, with the pairs the rule marks and the pairs it cannot decide. Last line `COUNTS: printed, nothing was written; every step and rule was decided for every pair`, or the same with `NOT DETERMINED`.
 
 Every pair of the base with its B6 numbers and its outcome under the overlap rules:
 
@@ -1152,3 +1156,40 @@ Every pair of the base with its B6 numbers and its outcome under the overlap rul
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_counts.py --list
 ```
 Look at: the table `The pairs of the base` after the counts.
+
+### 12.11 The selection for E1b (reads `pairs_all.csv` and the results it was made from; writes `selection.csv` and `selection_rules.txt`)
+
+Stated 2026-12-23. No inference and no image read or written; no rule of `pairs_all.csv` changes and B6 stays suspended there. Only two files are written, both in `nnunet-c/real_pairs/`, and neither is overwritten.
+
+- Base: B1 to B4 and ISO as `pairs_all.csv` has them, then B5e (either series tilted or oblique) excludes the pair, then a pair without common coverage is excluded: the steps of 12.10.
+- Overlap: `C limited, either split` (the patient has a scan among the stage-2 scans or in the CNISP pool, or the pair's own thick or thin series is a Dataset835 scan, each in either split).
+- Dice set (`dice_set`): the base pairs in M2. For a moved pair, E1b moves the thin reference by its B6 rigid transform.
+- Volume set (`volume_set`): every base pair; B6 is not needed. After the E1b inference and before any comparison of methods, a pair leaves the volume set if a structure of the thin reference, or of the stage-1 prediction (Dataset835 fold 2, `checkpoint_final`) on the thick series, touches the border of its image. That rule is recorded in `selection_rules.txt` and applied in E1b.
+- Bins: `3 mm`, and `4-5 mm` (the 4-4.5 mm and the 5 mm bins together).
+- Sensitivity (`dice_set_C`, `volume_set_C`): the same two sets under rule `C`.
+- A set with fewer than 6 patients in a bin is reported descriptively, without a test.
+
+`selection.csv` has one row per pair of the pair list with `pair_id, patient, bin, dice_set, volume_set, dice_set_C, volume_set_C`; the four set columns hold `yes`, `no` or `undetermined`, and only `yes` is in a set. `selection_rules.txt` has the rules, the atlas statement, the sha256 of `pairs_all.csv`, of the pair list and of `selection.csv`, and the code commit.
+
+`pairs_all.csv` must be the one the current code makes of the current results; the selection checks that first, cell by cell, and writes nothing when it is older. In that case move it away and make it again:
+
+```bash
+mv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/pairs_all.csv /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/pairs_all_before_selection.csv
+```
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_tables.py
+```
+Look at: the lines `cnisp: 80 atlas cases ...` and `test: 25 atlas cases ...` under the table `C.`; the last line.
+
+The selection:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/real_pairs_selection.py --list
+```
+Look at: the line `[selection] ... pairs_all.csv (199 rows, sha256 ...) is what the current code makes of ...`; the rules; `1.` pairs and patients per bin for each of the four sets, `descriptive only` where a bin has fewer than 6 patients, the pairs that are in `volume_set` and not in `volume_set_C`, and the base pairs excluded only because their own Dataset835 series is in the validation split; `2.` the Dice set: how many pairs E1b moves, the B6 notes by kind (Powell used all rounds, worse than the identity, Powell from the identity, no bone centroid) and every pair of the Dice set with its translation, rotation and note; `NOT DETERMINED` if a step could not be decided for a pair; the table of every pair with the first step that keeps it out; the two lines `[selection] wrote ...`. Last line `SELECTION: written; every step and rule was decided for every pair`, or the same with `NOT DETERMINED`.
+
+```bash
+cat /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/selection_rules.txt
+```
+Look at: the code commit, the three sha256 values, the atlas statement and the rules.

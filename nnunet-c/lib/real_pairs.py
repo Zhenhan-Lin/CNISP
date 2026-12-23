@@ -767,9 +767,10 @@ def split_of(splits: Iterable[str]) -> str:
 
 OVERLAP_SETS = ("835", "stage2", "cnisp")               # C1, C2, C3
 
-# No file maps an atlas case to a PHOTON patient. For the training sets this is
-# settled by a statement, not by a mapping; every output that uses it cites it.
-ATLAS_STATEMENT = "your statement of 2026-12-22: the atlas cases are not PHOTON patients"
+# No file maps an atlas case to a PHOTON patient. This is settled by a statement,
+# not by a mapping; every output that uses it cites it.
+ATLAS_STATEMENT = ("your statement of 2026-12-22: no atlas case (atlas_* of the CNISP pool or of the test set) "
+                   "is a PHOTON patient")
 ATLAS_RECORD = f"recorded as not overlapping on {ATLAS_STATEMENT}; not on a mapping"
 
 

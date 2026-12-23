@@ -28,11 +28,10 @@ pair, but a rule could not be decided). An undetermined pair is never counted
 as eligible.
 
 Atlas cases: no file of the repository maps an atlas case to a PHOTON patient.
-The atlas cases of a training set are recorded as not overlapping on the
-statement of 2026-12-22 that they are not PHOTON patients, not on a mapping; the
-statement is printed under the overlap table and written to the CSV
-(``C_statement``). The overlap with the test subjects is not determined and is a
-note: no model is trained on them.
+The atlas cases of the CNISP pool and of the test set are recorded as not
+overlapping on the statement of 2026-12-22 that no atlas case is a PHOTON
+patient, not on a mapping; the statement is printed under the overlap table and
+written to the CSV (``C_statement``).
 
     python3 nnunet-c/diagnostics/real_pairs_tables.py
     python3 nnunet-c/diagnostics/real_pairs_tables.py --self-test
@@ -88,8 +87,9 @@ def load_all(csv_path: Path, out_dir: Path) -> Tuple[List[Dict], Dict, Dict, Dic
 
 
 def statement(ov: Dict) -> str:
-    """What ``C_statement`` says: the atlas cases of the training sets, and the statement they rest on."""
-    return "; ".join(f"{s}: {note}" for s in rp.OVERLAP_SETS for note in [overlap.atlas_note(ov["sets"][s])] if note)
+    """What ``C_statement`` says: the atlas cases of each set, and the statement they rest on."""
+    return "; ".join(f"{s}: {note}" for s in rp.OVERLAP_SETS + ("test",)
+                     for note in [overlap.atlas_note(ov["sets"][s])] if note)
 
 
 def build(pairs: Sequence[Dict], inv: Dict, al: Dict, ov: Dict) -> List[Dict]:
@@ -329,8 +329,8 @@ def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict) -> 
             print(f"  {s}: {overlap.atlas_note(S)}")
     test = Counter(str(r["C_test_subject"]) for r in recs)
     print("  C4, the pair's patient among the 25 test subjects: " + ", ".join(f"{k} x{n}" for k, n in sorted(test.items())))
-    if overlap.test_note(ov["sets"]["test"]):             # no model is trained on them: a note, not a STOP
-        print(f"  note, test: {overlap.test_note(ov['sets']['test'])}")
+    if overlap.test_note(ov["sets"]["test"]):
+        print(f"  test: {overlap.test_note(ov['sets']['test'])}")
 
     print("\nD4a. Per bin: the eligible pairs and patients")
     print(rp.bin_table(recs))
@@ -377,7 +377,7 @@ def run(csv_path: Path, out_dir: Path, check_counts: bool = True) -> int:
     print(f"[tables] read: {out_dir / rp.SERIES_CSV.name} ({len(inv)} series), "
           f"{out_dir / rp.ALIGN_DIR.name}/ ({len(al)} records), {out_dir / rp.OVERLAP_JSON.name} "
           f"(code {ov.get('code', '?')}, stage-2 fold {ov.get('stage2_fold', '?')})")
-    print(f"[tables] atlas cases of a training set: {rp.ATLAS_RECORD}")
+    print(f"[tables] atlas cases: {rp.ATLAS_RECORD}")
     print("[tables] no selection is made: every pair has a row, nothing is dropped\n")
     rp.print_rules()
     print()
@@ -574,9 +574,9 @@ def _self_test(suspended) -> int:
         assert got["p14"]["B5b_separate_acquisitions"] == "yes" and "sidecar missing: thin" in got["p14"]["B5b_evidence"]
         assert got["p14"]["B5c_contrast_differs"].startswith("not determined")
         assert got["p02"]["B5e_tilt_or_oblique"] == "yes" and got["p01"]["B5e_tilt_or_oblique"] == "no"
-        assert {t["C_statement"] for t in table} == {f"cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}"}
-        assert got["p01"]["C_test_subject"] == "not determined (no mapping from the atlas_orbit cases to " \
-                                               "PHOTON patients)", got["p01"]["C_test_subject"]
+        assert {t["C_statement"] for t in table} == {f"cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}; "
+                                                     f"test: 50 atlas cases (25 scans): {rp.ATLAS_RECORD}"}
+        assert got["p01"]["C_test_subject"] == "no (atlas cases: by statement)", got["p01"]["C_test_subject"]
         assert got["p01"]["C_cnisp"] == "none" and got["p01"]["rule_C"] == "pass"
         assert got["p01"]["reg_translation_mm"] == "0.374166"
         # D4, worked out by hand: 7 eligible pairs of 5 patients (100, 101, 107, 113, 115)
@@ -608,14 +608,14 @@ def _self_test(suspended) -> int:
         assert "STOP: S6: 1 pair(s)" in text and "STOP: S2/S3: 1 series" in text and "atlas" not in \
             " ".join(ln for ln in lines if ln.startswith("STOP"))
         assert "S5" not in " ".join(ln for ln in lines if ln.startswith("STOP"))
-        assert f"[tables] atlas cases of a training set: {rp.ATLAS_RECORD}" in text
+        assert f"[tables] atlas cases: {rp.ATLAS_RECORD}" in text
         assert f"  cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}" in text
-        assert ("  note, test: not determined: no mapping from the 50 atlas_orbit cases to PHOTON patients; "
-                "0 of 25 test images are on the grid of a pair series") in text
+        assert (f"  test: 50 atlas cases (25 scans): {rp.ATLAS_RECORD}. By grid: 0 of 25 test images are on the "
+                f"grid of a pair series") in text
         assert "ok (atlas cases: by statement)" in text and "TABLES: written, with STOP items" in text
         print("[self-test] flags, numbers, overlaps, eligibility and first rule of 22 synthetic pairs; the "
-              "tables of D4 against counts worked out by hand; atlas cases of the CNISP pool by the statement "
-              "of 2026-12-22, the test subjects a note; STOP list: OK")
+              "tables of D4 against counts worked out by hand; atlas cases of the CNISP pool and of the test "
+              "set by the statement of 2026-12-22; STOP list: OK")
 
         # ── the result is not overwritten ─────────────────────────────
         before = (out / rp.PAIRS_CSV.name).read_text()
@@ -637,7 +637,8 @@ def _self_test(suspended) -> int:
             and got["p01"]["C_cnisp"] == "undetermined" and got["p01"]["C_835"] == "none"
         assert got["p16"]["eligible"] == "no" and got["p16"]["first_rule"] == "C"      # found by name: decided
         assert got["p16"]["alt_only_overlap_835"] == "no"                              # the CNISP pool is not known
-        assert got["p01"]["C_statement"] == "" and got["p01"]["C_test_subject"].startswith("not determined (")
+        assert got["p01"]["C_statement"].startswith("test: 50 atlas cases") \
+            and got["p01"]["C_test_subject"] == "no (atlas cases: by statement)"
         assert "STOP: S5 cnisp: could not be read: X" in text and "STOP: S5 test" not in text
         assert "Not determined: 8 pair(s) of 6 patient(s)" in text
         (out / rp.PAIRS_CSV.name).unlink()
