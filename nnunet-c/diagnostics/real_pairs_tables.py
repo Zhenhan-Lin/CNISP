@@ -28,13 +28,13 @@ pair, but a rule could not be decided). An undetermined pair is never counted
 as eligible.
 
 Atlas cases: no file of the repository maps an atlas case to a PHOTON patient.
-A training set that holds atlas cases therefore leaves rule C undetermined for
-every patient who is not found in it by name. Only if you state that the atlas
-subjects are not PHOTON patients (``--atlas-cases-are-not-photon``) are such
-sets counted as fully mapped; the statement is printed and written to the CSV.
+The atlas cases of a training set are recorded as not overlapping on the
+statement of 2026-12-22 that they are not PHOTON patients, not on a mapping; the
+statement is printed under the overlap table and written to the CSV
+(``C_statement``). The overlap with the test subjects is not determined and is a
+note: no model is trained on them.
 
     python3 nnunet-c/diagnostics/real_pairs_tables.py
-    python3 nnunet-c/diagnostics/real_pairs_tables.py --atlas-cases-are-not-photon
     python3 nnunet-c/diagnostics/real_pairs_tables.py --self-test
 """
 
@@ -56,8 +56,6 @@ import real_pairs_alignment as alignment  # noqa: E402
 import real_pairs_inventory as inventory  # noqa: E402
 import real_pairs_overlap as overlap  # noqa: E402
 
-ATLAS_OPTION = "--atlas-cases-are-not-photon"
-STATEMENT = f"atlas subjects stated not to be PHOTON patients ({ATLAS_OPTION})"
 B5_COLUMNS = OrderedDict([
     ("B5a", "B5a_oblique_reformat"), ("B5b", "B5b_separate_acquisitions"), ("B5c", "B5c_contrast_differs"),
     ("B5d", "B5d_kernel_differs"), ("B5e", "B5e_tilt_or_oblique"), ("B5f", "B5f_thin_axial"),
@@ -89,12 +87,17 @@ def load_all(csv_path: Path, out_dir: Path) -> Tuple[List[Dict], Dict, Dict, Dic
     return pairs, inv, al, ov
 
 
-def build(pairs: Sequence[Dict], inv: Dict, al: Dict, ov: Dict, atlas_not_photon: bool) -> List[Dict]:
+def statement(ov: Dict) -> str:
+    """What ``C_statement`` says: the atlas cases of the training sets, and the statement they rest on."""
+    return "; ".join(f"{s}: {note}" for s in rp.OVERLAP_SETS for note in [overlap.atlas_note(ov["sets"][s])] if note)
+
+
+def build(pairs: Sequence[Dict], inv: Dict, al: Dict, ov: Dict) -> List[Dict]:
     """One record per pair (``rp.pair_record``), in the order of the pair list."""
     recs = []
     for p in pairs:
         rec = rp.pair_record(p, inv.get(("thick", p["thick_path"])), inv.get(("thin", p["thin_path"])),
-                             al.get(p["pair_id"]), overlap.overlap_of_pair(ov, p, atlas_not_photon))
+                             al.get(p["pair_id"]), overlap.overlap_of_pair(ov, p))
         a = al.get(p["pair_id"]) or {}
         rec["_borderline"] = bool(a.get("status") == "ok" and alignment.borderline(
             a["reg_translation_mm"], a["reg_rotation_deg"]))
@@ -128,7 +131,7 @@ def csv_columns(rec: Dict) -> List[str]:
     return cols + ["thick_path", "thin_path"]
 
 
-def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: bool) -> str:
+def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], ov: Dict) -> str:
     cols = csv_columns(recs[0])
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
@@ -136,7 +139,7 @@ def to_csv_text(pairs: Sequence[Dict], recs: Sequence[Dict], atlas_not_photon: b
     for p, r in zip(pairs, recs):
         row = dict(r)
         row["B6_borderline"] = (rp.YES if r["_borderline"] else rp.NO) if r["B6_moved"] in (rp.YES, rp.NO) else ""
-        row["C_statement"] = STATEMENT if atlas_not_photon else ""
+        row["C_statement"] = statement(ov)
         for rid in rp.RULE_ORDER:
             row[f"rule_{rid}"] = r["_outcomes"][rid][0]
         row["thick_path"], row["thin_path"] = p["thick_path"], p["thin_path"]
@@ -200,14 +203,13 @@ def moved_table(recs: Sequence[Dict]) -> str:
                      "rotation deg", "(about x, y, z)", "bone centroids mm", "first rule"], rows) if rows else "  none"
 
 
-def overlap_table(recs: Sequence[Dict], ov: Dict, atlas_not_photon: bool) -> str:
+def overlap_table(recs: Sequence[Dict], ov: Dict) -> str:
     rows = []
     for s in rp.OVERLAP_SETS:
         S = ov["sets"][s]
-        atlas = (S.get("unmapped") or {}).get("atlas")
         status = S["status"]
-        if status == overlap.OK and atlas:
-            status = "ok (atlas cases stated not to be PHOTON)" if atlas_not_photon else "PARTIAL (atlas cases unmapped)"
+        if overlap.atlas_of(S):
+            status = "ok (atlas cases: by statement)"
         elif status != overlap.OK:
             status = status.upper()
         col = f"C_{s}"
@@ -216,8 +218,8 @@ def overlap_table(recs: Sequence[Dict], ov: Dict, atlas_not_photon: bool) -> str
         und = [r for r in recs if r[col] == "undetermined"]
         rows.append([s, status, len({r["patient"] for r in inn}), len(inn),
                      by["train"], by["val"], by["train+val"],
-                     sum("thick" in rp.own_series_roles(r[f"{col}_series"]) for r in inn),
-                     sum("thin" in rp.own_series_roles(r[f"{col}_series"]) for r in inn), len(und)])
+                     sum("thick" in rp.own_series(r[f"{col}_series"]) for r in inn),
+                     sum("thin" in rp.own_series(r[f"{col}_series"]) for r in inn), len(und)])
     return rp.table(["set", "status", "patients in the set", "their pairs", "pairs: train", "pairs: val",
                      "pairs: train+val", "pairs whose thick series is in the set",
                      "pairs whose thin series is in the set", "pairs undetermined"], rows)
@@ -275,7 +277,7 @@ def undetermined_table(recs: Sequence[Dict]) -> str:
     return rp.table(["rule", "pairs", "patients", "why", "pair ids"], rows) if rows else "  none"
 
 
-def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict, atlas_not_photon: bool) -> List[str]:
+def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict) -> List[str]:
     """Print every table; return the STOP lines."""
     stops: List[str] = []
 
@@ -318,22 +320,17 @@ def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict, atl
         print(f"  note on {k} pair(s): {n}")
 
     print("\nC. Overlap with training data (patients of the pair list, by pair):")
-    print(overlap_table(recs, ov, atlas_not_photon))
-    test = Counter(str(r["C_test_subject"]) for r in recs)
-    print("  C4, the pair's patient among the 25 test subjects: " + ", ".join(f"{k} x{n}" for k, n in sorted(test.items())))
+    print(overlap_table(recs, ov))
     for s in rp.OVERLAP_SETS + ("test",):
         S = ov["sets"][s]
-        for w in S.get("why") or []:
+        for w in S.get("why") or []:                      # a set that could not be read as the text says
             stops.append(f"S5 {s}: {w}")
-        atlas = (S.get("unmapped") or {}).get("atlas")
-        if atlas and S["status"] == overlap.OK:
-            if atlas_not_photon:
-                print(f"  {s}: {atlas['cases']} atlas cases ({atlas['scans']} scans) counted as not PHOTON: {STATEMENT}")
-            else:
-                stops.append(f"S5 {s}: {atlas['cases']} atlas cases ({atlas['scans']} scans) have no mapping to "
-                             f"PHOTON patients ({ov.get('atlas_note', overlap.ATLAS_NOTE)}). If the atlas "
-                             f"subjects are not PHOTON patients, run this with {ATLAS_OPTION}; if they are, "
-                             f"tell me where the mapping is")
+        if s != "test" and overlap.atlas_note(S):
+            print(f"  {s}: {overlap.atlas_note(S)}")
+    test = Counter(str(r["C_test_subject"]) for r in recs)
+    print("  C4, the pair's patient among the 25 test subjects: " + ", ".join(f"{k} x{n}" for k, n in sorted(test.items())))
+    if overlap.test_note(ov["sets"]["test"]):             # no model is trained on them: a note, not a STOP
+        print(f"  note, test: {overlap.test_note(ov['sets']['test'])}")
 
     print("\nD4a. Per bin: the eligible pairs and patients")
     print(rp.bin_table(recs))
@@ -373,17 +370,14 @@ def report(pairs: Sequence[Dict], recs: Sequence[Dict], inv: Dict, ov: Dict, atl
 
 
 # ── run ──────────────────────────────────────────────────────────────
-def run(csv_path: Path, out_dir: Path, atlas_not_photon: bool, check_counts: bool = True) -> int:
+def run(csv_path: Path, out_dir: Path, check_counts: bool = True) -> int:
     pairs, inv, al, ov = load_all(csv_path, out_dir)
     out_path = rp.refuse_overwrite(out_dir / rp.PAIRS_CSV.name)
     print(f"[tables] pair list {csv_path} (sha256 {ss.sha256_file(csv_path)[:16]}), code {ss.git_head()}")
     print(f"[tables] read: {out_dir / rp.SERIES_CSV.name} ({len(inv)} series), "
           f"{out_dir / rp.ALIGN_DIR.name}/ ({len(al)} records), {out_dir / rp.OVERLAP_JSON.name} "
           f"(code {ov.get('code', '?')}, stage-2 fold {ov.get('stage2_fold', '?')})")
-    print(f"[tables] atlas cases: " + (
-        f"STATED BY YOU: {STATEMENT}" if atlas_not_photon else
-        "no statement: a training set with atlas cases leaves rule C undetermined for every patient "
-        "not found in it by name"))
+    print(f"[tables] atlas cases of a training set: {rp.ATLAS_RECORD}")
     print("[tables] no selection is made: every pair has a row, nothing is dropped\n")
     rp.print_rules()
     print()
@@ -393,10 +387,10 @@ def run(csv_path: Path, out_dir: Path, atlas_not_photon: bool, check_counts: boo
         raise ss.Stop("the pair list does not reproduce the counts of the task text (lines marked DIFFERENT): "
                       "nothing was written. Tell me before going on")
     print()
-    recs = build(pairs, inv, al, ov, atlas_not_photon)
-    stops = report(pairs, recs, inv, ov, atlas_not_photon)
+    recs = build(pairs, inv, al, ov)
+    stops = report(pairs, recs, inv, ov)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(to_csv_text(pairs, recs, atlas_not_photon))
+    out_path.write_text(to_csv_text(pairs, recs, ov))
     print(f"\n[tables] wrote {out_path} ({len(recs)} rows, {len(csv_columns(recs[0]))} columns)")
     if stops:
         print()
@@ -505,7 +499,7 @@ def _self_test(suspended) -> int:
     SC = overlap.new_set("cnisp", "C3")
     SC["unmapped"]["atlas"] = {"cases": 6, "scans": 3, "examples": ["atlas_orbit0001"]}
     ST = overlap.new_set("test", "C4")
-    ST["unmapped"]["atlas"] = {"cases": 50, "scans": 25, "examples": []}
+    ST["unmapped"]["atlas"] = {"cases": 50, "scans": 25, "examples": [], "on_pair_grid": 0, "images_read": 25}
     for S in (S835, S2, SC):
         overlap.match_set(S, pairs, G1["keys"])
 
@@ -524,18 +518,18 @@ def _self_test(suspended) -> int:
                                                       "stage2_fold": 0})
         (out / rp.OVERLAP_JSON.name).write_text(json.dumps(ov))
 
-        def call(flag, check_counts=False):
+        def call(check_counts=False):
             """(exit code, stdout); a STOP gives (None, its message)."""
             buf, err = io.StringIO(), io.StringIO()
             try:
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                    code = run(csv_path, out, flag, check_counts=check_counts)
+                    code = run(csv_path, out, check_counts=check_counts)
             except ss.Stop:
                 return None, err.getvalue()
             return code, buf.getvalue()
 
-        def stopped(needle, flag=True, **kw):
-            code, msg = call(flag, **kw)
+        def stopped(needle, **kw):
+            code, msg = call(**kw)
             assert code is None and needle in msg, (code, msg[-400:])
             assert not (out / rp.PAIRS_CSV.name).exists()
             return True
@@ -545,8 +539,8 @@ def _self_test(suspended) -> int:
         print("[self-test] a pair list that does not reproduce the counts of the task text stops the tables "
               "before anything is written: OK")
 
-        # ── with the statement: every set is mapped ───────────────────
-        code, text = call(True)
+        # ── atlas cases of the CNISP pool: not PHOTON patients by statement ──
+        code, text = call()
         assert code == 2, code                                 # p18 (S6) and p20 (S2) are STOP items
         table = list(csv.DictReader(io.StringIO((out / rp.PAIRS_CSV.name).read_text())))
         got = {t["pair_id"]: t for t in table}
@@ -580,7 +574,10 @@ def _self_test(suspended) -> int:
         assert got["p14"]["B5b_separate_acquisitions"] == "yes" and "sidecar missing: thin" in got["p14"]["B5b_evidence"]
         assert got["p14"]["B5c_contrast_differs"].startswith("not determined")
         assert got["p02"]["B5e_tilt_or_oblique"] == "yes" and got["p01"]["B5e_tilt_or_oblique"] == "no"
-        assert got["p01"]["C_statement"] == STATEMENT and got["p01"]["C_test_subject"].startswith("no (")
+        assert {t["C_statement"] for t in table} == {f"cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}"}
+        assert got["p01"]["C_test_subject"] == "not determined (no mapping from the atlas_orbit cases to " \
+                                               "PHOTON patients)", got["p01"]["C_test_subject"]
+        assert got["p01"]["C_cnisp"] == "none" and got["p01"]["rule_C"] == "pass"
         assert got["p01"]["reg_translation_mm"] == "0.374166"
         # D4, worked out by hand: 7 eligible pairs of 5 patients (100, 101, 107, 113, 115)
         lines = text.splitlines()
@@ -610,38 +607,48 @@ def _self_test(suspended) -> int:
                 "(1 patients;") in text
         assert "STOP: S6: 1 pair(s)" in text and "STOP: S2/S3: 1 series" in text and "atlas" not in \
             " ".join(ln for ln in lines if ln.startswith("STOP"))
-        assert f"STATED BY YOU: {STATEMENT}" in text and "TABLES: written, with STOP items" in text
-        print("[self-test] with the statement on atlas cases: flags, numbers, overlaps, eligibility and first "
-              "rule of 22 synthetic pairs; the tables of D4 against counts worked out by hand; STOP list: OK")
+        assert "S5" not in " ".join(ln for ln in lines if ln.startswith("STOP"))
+        assert f"[tables] atlas cases of a training set: {rp.ATLAS_RECORD}" in text
+        assert f"  cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}" in text
+        assert ("  note, test: not determined: no mapping from the 50 atlas_orbit cases to PHOTON patients; "
+                "0 of 25 test images are on the grid of a pair series") in text
+        assert "ok (atlas cases: by statement)" in text and "TABLES: written, with STOP items" in text
+        print("[self-test] flags, numbers, overlaps, eligibility and first rule of 22 synthetic pairs; the "
+              "tables of D4 against counts worked out by hand; atlas cases of the CNISP pool by the statement "
+              "of 2026-12-22, the test subjects a note; STOP list: OK")
 
         # ── the result is not overwritten ─────────────────────────────
         before = (out / rp.PAIRS_CSV.name).read_text()
-        code, msg = call(False)
+        code, msg = call()
         assert code is None and "refusing to overwrite" in msg and (out / rp.PAIRS_CSV.name).read_text() == before
         (out / rp.PAIRS_CSV.name).unlink()
 
-        # ── without the statement: atlas cases leave rule C undetermined ──
-        code, text = call(False)
+        # ── a training set that could not be read leaves rule C undetermined ──
+        broken = json.loads(json.dumps(ov))
+        broken["sets"]["cnisp"].update(status=overlap.STOP, why=["could not be read: X"])
+        (out / rp.OVERLAP_JSON.name).write_text(json.dumps(broken))
+        code, text = call()
         assert code == 2
         got = {t["pair_id"]: t for t in csv.DictReader(io.StringIO((out / rp.PAIRS_CSV.name).read_text()))}
         und = sorted(k for k, t in got.items() if t["eligible"] == "undetermined")
         assert und == ["p01", "p02", "p03", "p13", "p14", "p18", "p20", "p22"], und
         assert not any(t["eligible"] == "yes" for t in got.values())
-        assert got["p01"]["first_rule"] == "C" and "atlas" in got["p01"]["first_rule_reason"] \
+        assert got["p01"]["first_rule"] == "C" and "could not be read" in got["p01"]["first_rule_reason"] \
             and got["p01"]["C_cnisp"] == "undetermined" and got["p01"]["C_835"] == "none"
         assert got["p16"]["eligible"] == "no" and got["p16"]["first_rule"] == "C"      # found by name: decided
         assert got["p16"]["alt_only_overlap_835"] == "no"                              # the CNISP pool is not known
-        assert got["p01"]["C_statement"] == "" and got["p01"]["C_test_subject"].startswith("undetermined")
-        assert f"run this with {ATLAS_OPTION}" in text and "STOP: S5 cnisp: 6 atlas cases (3 scans)" in text
+        assert got["p01"]["C_statement"] == "" and got["p01"]["C_test_subject"].startswith("not determined (")
+        assert "STOP: S5 cnisp: could not be read: X" in text and "STOP: S5 test" not in text
         assert "Not determined: 8 pair(s) of 6 patient(s)" in text
         (out / rp.PAIRS_CSV.name).unlink()
-        print("[self-test] without the statement: a patient found by name is decided, every other pair is "
-              "'undetermined' (never eligible), and the STOP names the option: OK")
+        (out / rp.OVERLAP_JSON.name).write_text(json.dumps(ov))
+        print("[self-test] a training set that could not be read: a patient found by name is decided, every "
+              "other pair is 'undetermined' (never eligible): OK")
 
         # ── B6 suspended: computed and reported, decides nothing ──────
         rp.SUSPENDED = OrderedDict([("B6", "decides nothing (self-test)")])
         assert rp.deciding_rules() == ("B1", "B2", "B3", "B4", "ISO", "C")
-        code, text = call(True)
+        code, text = call()
         assert code == 2, code                                 # p20 (S2) is still a STOP item
         got = {t["pair_id"]: t for t in csv.DictReader(io.StringIO((out / rp.PAIRS_CSV.name).read_text()))}
         assert (got["p15"]["eligible"], got["p15"]["first_rule"], got["p15"]["B6_moved"], got["p15"]["rule_B6"]) \
@@ -693,15 +700,11 @@ def main() -> int:
     ap.add_argument("--out-dir", default=str(rp.OUT_DIR),
                     help="where the results of parts A, B6 and C are and pairs_all.csv is written "
                          "(default: %(default)s)")
-    ap.add_argument(ATLAS_OPTION, action="store_true", dest="atlas_not_photon",
-                    help="YOUR statement that the atlas subjects are not PHOTON patients: training sets with "
-                         "atlas cases then count as fully mapped. Without it, rule C stays undetermined for "
-                         "every patient not found by name in such a set")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    return run(Path(args.csv), Path(args.out_dir), args.atlas_not_photon)
+    return run(Path(args.csv), Path(args.out_dir))
 
 
 if __name__ == "__main__":

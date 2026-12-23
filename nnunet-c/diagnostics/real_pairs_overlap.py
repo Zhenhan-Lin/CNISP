@@ -11,7 +11,8 @@ series of a pair:
       (fold 0 of each, the fold the stage-2 models were trained on);
   C3  CNISP: the same for the pool of orbital_ad_v6_5_gt (train_cases and
       val_cases of its training YAML, split by the training code's own function);
-  C4  the test subjects (the atlas_orbit cases of metrics_long.csv): reported only.
+  C4  the test subjects (the atlas_orbit cases of metrics_long.csv): reported
+      only. No model is trained on them, so they mark no pair and stop nothing.
 
 How a case identifier becomes a PHOTON patient and series
 ---------------------------------------------------------
@@ -39,8 +40,10 @@ marked STOP and its overlap is "undetermined", never "no overlap":
   grid), and reported.
 
 No function or file of the repository maps an atlas case (atlas_<file stem>) to
-a PHOTON patient. The atlas cases of the CNISP pool and the test subjects are
-therefore counted and listed, and their overlap is not determined here.
+a PHOTON patient. The atlas cases of a training set (the CNISP pool) are counted,
+listed and recorded as not overlapping on the statement of 2026-12-22 that the
+atlas cases are not PHOTON patients (``rp.ATLAS_STATEMENT``), which every output
+cites. The overlap of the test subjects is not determined; that is a note.
 
 Written (results, git ignores the folder): overlap.json, overlap_patients.csv,
 overlap_series.csv in nnunet-c/real_pairs/. Nothing is written elsewhere.
@@ -76,7 +79,8 @@ STAGE2_SOURCE = "your statement of 2026-12-22; the task text had the paper's 67 
 TEST_EXPECT = 25                 # task text: "the 25 test subjects"
 TEST_PREFIX = "atlas_orbit"
 CNISP_MODEL = "orbital_ad_v6_5_gt"
-OK, PARTIAL, STOP = "ok", "partial", "stop"
+OK, STOP = "ok", "stop"
+GRID_FACT = "test images on the grid of a series of the pair list (same shape and affine)"
 GRID_TOL = 1e-3                  # two files are on the same grid: same shape, affines within this
 
 LOOKED = (
@@ -331,21 +335,40 @@ def cached(fn: Callable) -> Callable:
 
 
 # ── what the tables need for one pair ────────────────────────────────
-def overlap_of_pair(ov: Dict, p: Dict, atlas_not_photon: bool = False) -> Dict:
+def atlas_of(S: Dict) -> Optional[Dict]:
+    """The atlas cases of a set that was read, or None."""
+    return (S.get("unmapped") or {}).get("atlas") if S.get("status") == OK else None
+
+
+def atlas_note(S: Dict) -> str:
+    """Training sets: the atlas cases are not PHOTON patients by statement."""
+    atlas = atlas_of(S)
+    return (f"{atlas['cases']} atlas cases ({atlas['scans']} scans): {rp.ATLAS_RECORD}") if atlas else ""
+
+
+def test_note(T: Dict) -> str:
+    """The test subjects: not determined, and a note (no model is trained on them)."""
+    atlas = atlas_of(T)
+    if not atlas:
+        return ""
+    if "images_read" in atlas:
+        grid = (f"{atlas['on_pair_grid']} of {atlas['images_read']} test images are on the grid of a pair "
+                f"series")
+    else:                                                 # a record without the two numbers
+        grid = f"{GRID_FACT}: {(T.get('facts') or {}).get(GRID_FACT, 'not compared')}"
+    return (f"not determined: no mapping from the {atlas['cases']} {TEST_PREFIX} cases to PHOTON patients; "
+            f"{grid}. No model is trained on the test subjects: this marks no pair")
+
+
+def overlap_of_pair(ov: Dict, p: Dict) -> Dict:
     """``pair_record``'s overlap argument for one pair: status, split of the
-    patient, and what this pair's own series are in each set. A set whose
-    PHOTON-named cases are mapped but which also holds atlas cases is "partial",
-    unless ``atlas_not_photon`` states that atlas subjects are not PHOTON patients."""
+    patient, and what this pair's own series are in each set. The atlas cases
+    of a training set are not PHOTON patients by ``rp.ATLAS_STATEMENT``: a
+    patient not found by name in a set that was read is not in it."""
     out = {"status": {}, "why": {}, "splits": {}, "series": {}, "test": ""}
     for s in rp.OVERLAP_SETS:
         S = ov["sets"][s]
-        status, why = S["status"], "; ".join(S["why"])
-        atlas = (S.get("unmapped") or {}).get("atlas")
-        if status == OK and atlas and not atlas_not_photon:
-            status = PARTIAL
-            why = (f"{atlas['cases']} atlas cases ({atlas['scans']} scans) of this set have no mapping to "
-                   f"PHOTON patients")
-        out["status"][s], out["why"][s] = status, why
+        out["status"][s], out["why"][s] = S["status"], "; ".join(S["why"])
         rec = (S.get("patients") or {}).get(p["patient"])
         out["splits"][s] = rec["split"] if rec else ""
         parts = []
@@ -366,9 +389,8 @@ def overlap_of_pair(ov: Dict, p: Dict, atlas_not_photon: bool = False) -> Dict:
     T = ov["sets"].get("test") or {}
     if T.get("status") != OK:
         out["test"] = "undetermined"
-    elif (T.get("unmapped") or {}).get("atlas"):
-        out["test"] = ("no (atlas subjects stated not to be PHOTON patients)" if atlas_not_photon
-                       else "undetermined (no mapping from atlas cases to PHOTON patients)")
+    elif atlas_of(T):
+        out["test"] = f"not determined (no mapping from the {TEST_PREFIX} cases to PHOTON patients)"
     else:
         rec = (T.get("patients") or {}).get(p["patient"])
         out["test"] = "yes" if rec else "no"
@@ -746,10 +768,11 @@ def atlas_probe(S: Dict, env: Dict[str, str], pairs: Sequence[Dict], grid_of: Ca
             g2 = grid_of(path)
             if g2 and g[0] == g2[0] and max(abs(a - b) for a, b in zip(g[1], g2[1])) <= GRID_TOL:
                 twins.append(f"{stem} = {label}")
-    S["facts"]["test images on the grid of a series of the pair list (same shape and affine)"] = \
-        f"{len(twins)} (of {read} atlas images read, {len(stems)} test subjects)" + (
-            ": " + "; ".join(twins[:10]) if twins else "")
+    S["facts"][GRID_FACT] = f"{len(twins)} (of {read} atlas images read, {len(stems)} test subjects)" + (
+        ": " + "; ".join(twins[:10]) if twins else "")
     S["twins"] = twins
+    if S["unmapped"].get("atlas"):
+        S["unmapped"]["atlas"].update(on_pair_grid=len({t.split(" = ")[0] for t in twins}), images_read=read)
 
 
 # ── report and files ─────────────────────────────────────────────────
@@ -769,7 +792,8 @@ def summary_rows(sets: Sequence[Dict], pairs: Sequence[Dict]) -> List[List[str]]
 
 
 def report(G1: Dict, sets: Sequence[Dict], pairs: Sequence[Dict]) -> List[str]:
-    """Print everything; return the STOP lines."""
+    """Print everything; return the STOP lines. Atlas cases are notes: by
+    statement for a training set, "not determined" for the test subjects."""
     stops: List[str] = []
     print("Where a mapping from case identifiers to PHOTON patients and series was looked for (repository):")
     for line in LOOKED:
@@ -791,8 +815,9 @@ def report(G1: Dict, sets: Sequence[Dict], pairs: Sequence[Dict]) -> List[str]:
             print(f"    read: {w}")
         for k, v in S["facts"].items():
             print(f"    {k}: {v}")
-        for nline in S["notes"]:
-            print(f"    note: {nline}")
+        for nline in S["notes"] + [test_note(S) if S["name"] == "test" else atlas_note(S)]:
+            if nline:
+                print(f"    note: {nline}")
         atlas = S["unmapped"].get("atlas")
         if atlas:
             print(f"    atlas cases without a mapping to PHOTON patients: {atlas['cases']} cases, "
@@ -819,11 +844,6 @@ def report(G1: Dict, sets: Sequence[Dict], pairs: Sequence[Dict]) -> List[str]:
             if rows:
                 print(rp.table(["patient", "scan", "split", "cases", "thick series of", "thin series of",
                                 "session of a pair", "file check"], rows, indent="    "))
-    for S in sets:
-        atlas = S["unmapped"].get("atlas")
-        if atlas and S["status"] == OK:
-            stops.append(f"{S['name']}: {atlas['cases']} atlas cases ({atlas['scans']} scans) have no mapping to "
-                         f"PHOTON patients; {ATLAS_NOTE}. Their overlap is not determined (S5)")
     print("\nSummary:")
     print(rp.table(["set", "status", "patients with a scan", "train", "val", "train+val",
                     "pairs: thick series in the set", "pairs: thin series in the set", "atlas cases, unmapped"],
@@ -992,7 +1012,7 @@ def run(csv_path: Path, out_dir: Path, info_csv: str, stage2_fold: int) -> int:
             print(f"STOP: {line}")
         print("OVERLAP: written, with STOP items")
         return 2
-    print("OVERLAP: every set was read and mapped")
+    print("OVERLAP: written; every set was read (atlas cases: the notes of C3 and C4)")
     return 0
 
 
@@ -1121,31 +1141,48 @@ def self_test() -> int:
     B = new_set("stage2", "stage2")
     match_set(B, pairs, G1["keys"])
     T = new_set("test", "test")
-    T["unmapped"]["atlas"] = {"cases": 50, "scans": 25, "examples": []}
+    T["unmapped"]["atlas"] = {"cases": 50, "scans": 25, "examples": [], "on_pair_grid": 0, "images_read": 25}
     ov = json.loads(json.dumps(to_json(G1, [S, B, C, T], {"code": "x"})))      # as read back from the file
     by_id = {p["pair_id"]: p for p in pairs}
     o = overlap_of_pair(ov, by_id["p01"])
-    assert o["status"] == {"835": OK, "stage2": OK, "cnisp": PARTIAL} and "atlas" in o["why"]["cnisp"], o
+    assert o["status"] == {"835": OK, "stage2": OK, "cnisp": OK} and o["why"]["cnisp"] == "", o
     assert o["splits"]["835"] == "train+val" and o["splits"]["stage2"] == "" and o["splits"]["cnisp"] == ""
     assert o["series"]["835"] == "thick series (train+val); 1 other scan(s) of the patient", o["series"]
-    assert o["test"].startswith("undetermined")
-    o = overlap_of_pair(ov, by_id["p02"], atlas_not_photon=True)
-    assert o["status"]["cnisp"] == OK and o["series"]["835"] == "2 other scan(s) of the patient, 1 of the same session"
-    assert o["test"].startswith("no (")
-    o = overlap_of_pair(ov, by_id["p05"], atlas_not_photon=True)
+    assert rp.own_series(o["series"]["835"]) == {"thick": "train+val"} and rp.in_train("train+val")
+    assert rp.own_series("thick series (val); thin series (train); 2 other scan(s) of the patient") == \
+        {"thick": "val", "thin": "train"} and not rp.in_train("val") and not rp.in_train("")
+    assert rp.own_series("2 other scan(s) of the patient, 1 of the same session") == {}
+    assert o["test"] == "not determined (no mapping from the atlas_orbit cases to PHOTON patients)", o["test"]
+    o = overlap_of_pair(ov, by_id["p02"])
+    assert o["series"]["835"] == "2 other scan(s) of the patient, 1 of the same session"
+    o = overlap_of_pair(ov, by_id["p05"])
     assert o["splits"] == {"835": "", "stage2": "", "cnisp": "train"} and o["series"]["cnisp"] == "1 other scan(s) of the patient"
     rec = rp.pair_record(by_id["p05"], None, None, None, o)
     assert rec["C_cnisp"] == "train" and rec["C_835"] == "none" and rec["_outcomes"]["C"][0] == rp.FAIL
     rec = rp.pair_record(by_id["p01"], None, None, None, overlap_of_pair(ov, by_id["p01"]))
-    assert rec["_outcomes"]["C"][0] == rp.FAIL and rec["C_cnisp"] == "undetermined"      # in Dataset835: decided
-    rec = rp.pair_record(by_id["p05"], None, None, None, overlap_of_pair(ov, by_id["p05"]))
-    assert rec["_outcomes"]["C"][0] == rp.FAIL                                           # in the CNISP pool by name
+    assert rec["_outcomes"]["C"][0] == rp.FAIL and rec["C_cnisp"] == "none"
+    # a patient in no set: the 6 atlas cases of the CNISP pool are not PHOTON patients by statement
     rec = rp.pair_record(by_id["p07"], None, None, None, overlap_of_pair(ov, by_id["p07"]))
-    assert rec["_outcomes"]["C"][0] == rp.UNKNOWN and "atlas" in rec["_outcomes"]["C"][1], rec["_outcomes"]["C"]
-    rec = rp.pair_record(by_id["p07"], None, None, None, overlap_of_pair(ov, by_id["p07"], atlas_not_photon=True))
-    assert rec["_outcomes"]["C"][0] == rp.PASS
-    print("[self-test] per pair: split of the patient per set, the pair's own series, atlas cases without a "
-          "mapping leave rule C undetermined unless they are stated not to be PHOTON patients: OK")
+    assert rec["_outcomes"]["C"][0] == rp.PASS and rec["C_cnisp"] == "none" and "S5" not in rec["stop"]
+    assert atlas_note(ov["sets"]["cnisp"]) == f"6 atlas cases (3 scans): {rp.ATLAS_RECORD}"
+    assert "2026-12-22" in rp.ATLAS_RECORD and "not on a mapping" in rp.ATLAS_RECORD
+    assert atlas_note(ov["sets"]["835"]) == "" and test_note(ov["sets"]["835"]) == ""
+    assert test_note(ov["sets"]["test"]) == (
+        "not determined: no mapping from the 50 atlas_orbit cases to PHOTON patients; 0 of 25 test images are "
+        "on the grid of a pair series. No model is trained on the test subjects: this marks no pair")
+    old = json.loads(json.dumps(ov["sets"]["test"]))                # a record written before the two numbers
+    del old["unmapped"]["atlas"]["images_read"]
+    old["facts"] = {GRID_FACT: "0 (of 25 atlas images read, 25 test subjects)"}
+    assert f"{GRID_FACT}: 0 (of 25 atlas images read, 25 test subjects)" in test_note(old)
+    # a set that could not be read is still a STOP and leaves rule C undetermined
+    broken = json.loads(json.dumps(ov))
+    broken["sets"]["cnisp"].update(status=STOP, why=["could not be read: X"])
+    rec = rp.pair_record(by_id["p07"], None, None, None, overlap_of_pair(broken, by_id["p07"]))
+    assert rec["_outcomes"]["C"][0] == rp.UNKNOWN and rec["C_cnisp"] == "undetermined" and "S5" in rec["stop"]
+    assert atlas_note(broken["sets"]["cnisp"]) == ""
+    print("[self-test] per pair: split of the patient per set, the pair's own series and their splits; atlas "
+          "cases of a training set are not PHOTON patients by the statement of 2026-12-22, those of the test "
+          "subjects are 'not determined' and a note; a set that was not read leaves rule C undetermined: OK")
 
     # ── STOP handling and the files ───────────────────────────────────
     bad = pair_keys(renamed)
@@ -1168,7 +1205,10 @@ def self_test() -> int:
         stops = report(G1, [S, B, C, T], pairs)
     finally:
         sys.stdout = keep
-    assert len(stops) == 2 and all("atlas" in s for s in stops), stops
+    assert stops == [], stops                                       # atlas cases are notes, not STOP items
+    assert f"    note: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}" in buf.getvalue()
+    assert "    note: not determined: no mapping from the 50 atlas_orbit cases to PHOTON patients; 0 of 25 " \
+           "test images are on the grid of a pair series" in buf.getvalue()
     assert "patients of the pair list with a scan in this set: 2" in buf.getvalue()
     print("[self-test] a failed G1 stops every training set; unread case names stop their set; the patient "
           "and series tables and the printed report: OK")

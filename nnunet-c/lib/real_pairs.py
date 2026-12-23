@@ -767,15 +767,31 @@ def split_of(splits: Iterable[str]) -> str:
 
 OVERLAP_SETS = ("835", "stage2", "cnisp")               # C1, C2, C3
 
+# No file maps an atlas case to a PHOTON patient. For the training sets this is
+# settled by a statement, not by a mapping; every output that uses it cites it.
+ATLAS_STATEMENT = "your statement of 2026-12-22: the atlas cases are not PHOTON patients"
+ATLAS_RECORD = f"recorded as not overlapping on {ATLAS_STATEMENT}; not on a mapping"
+
 
 def own_series_text(role: str, split: str) -> str:
     """How the columns C_<set>_series say that the pair's own series is a scan of the set."""
     return f"{role} series ({split})"
 
 
-def own_series_roles(series_text) -> Tuple[str, ...]:
-    """The roles (thick, thin) whose series a column C_<set>_series names as a scan of the set."""
-    return tuple(role for role in ROLES if own_series_text(role, "").rstrip(")") in str(series_text or ""))
+def own_series(series_text) -> "OrderedDict[str, str]":
+    """role -> split, for the roles (thick, thin) whose series a column
+    C_<set>_series names as a scan of the set."""
+    out: "OrderedDict[str, str]" = OrderedDict()
+    for part in str(series_text or "").split("; "):
+        for role in ROLES:
+            head = own_series_text(role, "")[:-1]                  # "<role> series ("
+            if part.startswith(head) and part.endswith(")"):
+                out[role] = part[len(head):-1]
+    return out
+
+
+def in_train(split: str) -> bool:
+    return "train" in str(split or "").split("+")
 
 
 def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
@@ -785,11 +801,9 @@ def pair_record(p: Dict, thick: Optional[Dict], thin: Optional[Dict],
     ``thick`` / ``thin``: the series_inventory rows of the two series (numbers as
     numbers; None when the inventory has no row). ``align``: the alignment record
     of the pair. ``overlap``, for the pair's patient: ``{"status": {set:
-    "ok"|"partial"|"stop"}, "why": {set: text}, "splits": {set: ''|'train'|'val'|
-    'train+val'}, "series": {set: text}, "test": text}``. "partial": the cases
-    of the set that carry PHOTON identifiers are mapped, others are not; a
-    patient found among the mapped cases is in the set, a patient not found is
-    undetermined. "stop": nothing of the set is mapped.
+    "ok"|"stop"}, "why": {set: text}, "splits": {set: ''|'train'|'val'|
+    'train+val'}, "series": {set: text}, "test": text}``. "stop": nothing of
+    the set is mapped, and a patient is undetermined for it.
     """
     cf = csv_flags(p)
     ser = {"thick": thick or {}, "thin": thin or {}}

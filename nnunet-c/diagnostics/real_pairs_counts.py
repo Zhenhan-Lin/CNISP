@@ -18,7 +18,11 @@ alignment was not computed for want of common coverage is excluded.
 
 Each under three overlap rules: C as it is; C limited to stage 2, CNISP and
 the pairs whose own thick or thin series is a Dataset835 scan (found by name,
-file or grid); no C.
+file or grid) of the train split of the fold the stage-1 model was trained on
+(the validation split did not train checkpoint_final); no C.
+
+Atlas cases of a training set are not PHOTON patients by the statement of
+2026-12-22 (``rp.ATLAS_STATEMENT``), which is printed with the counts.
 
 Read: the pair list, ``pairs_all.csv`` and the three results it was made from
 (series inventory, alignment records, ``overlap.json``). ``pairs_all.csv`` is
@@ -58,7 +62,7 @@ NO_COVERAGE = "no common coverage"   # the reason real_pairs_alignment.py gives 
 BASE_RULES = ("B1", "B2", "B3", "B4", "ISO")
 STEPS = BASE_RULES + ("B5e", "COV")
 LIMITED_PATIENT_SETS = ("stage2", "cnisp")      # the patient in the set, any scan
-LIMITED_SERIES_SETS = ("835",)                  # only the pair's own thick or thin series
+LIMITED_SERIES_SETS = ("835",)                  # only the pair's own thick or thin series, train split only
 ALL_BINS = "all three bins"
 
 STEP_TEXT = OrderedDict([
@@ -74,9 +78,10 @@ READINGS = OrderedDict([
 ])
 OVERLAP_RULES = OrderedDict([
     ("C", "C as it is: " + rp.RULES["C"][1]),
-    ("C limited", "the patient has a scan among the stage-2 scans or in the CNISP pool, or the pair's own "
-                  "thick or thin series is a Dataset835 scan (by name, file or grid); other Dataset835 scans "
-                  "of the patient do not count"),
+    ("C limited", "the patient has a scan among the stage-2 scans or in the CNISP pool (either split), or the "
+                  "pair's own thick or thin series is a Dataset835 scan (by name, file or grid) in the train "
+                  "split of the fold; a series in the validation split only does not count (the validation "
+                  "split did not train checkpoint_final), nor do other Dataset835 scans of the patient"),
     ("no C", "no overlap rule"),
 ])
 
@@ -124,8 +129,9 @@ def overlap_outcome(rec: Dict, rule: str) -> Tuple[str, str]:
     assert rule == "C limited", rule
     hit = [f"patient in {s} ({rec[f'C_{s}']})" for s in LIMITED_PATIENT_SETS
            if rec[f"C_{s}"] not in ("none", "undetermined")]
-    hit += [f"own {'+'.join(roles)} series in {s}" for s in LIMITED_SERIES_SETS
-            for roles in [rp.own_series_roles(rec[f"C_{s}_series"])] if roles]
+    hit += [f"own {'+'.join(roles)} series in the train split of {s}" for s in LIMITED_SERIES_SETS
+            for roles in [[role for role, split in rp.own_series(rec[f"C_{s}_series"]).items()
+                           if rp.in_train(split)]] if roles]
     if hit:
         return rp.FAIL, "; ".join(hit)
     unknown = [s for s in LIMITED_PATIENT_SETS + LIMITED_SERIES_SETS if rec[f"C_{s}"] == "undetermined"]
@@ -214,29 +220,24 @@ def print_rules() -> None:
 
 
 # ── the stored pairs_all.csv against the current results ─────────────
-def check_stored(pairs, inv, al, ov, path: Path) -> Tuple[List[Dict], bool]:
+def check_stored(pairs, inv, al, ov, path: Path) -> List[Dict]:
     """The records of every pair, after showing that ``pairs_all.csv`` is what the
     current code makes of the current results; stops when it is not."""
     if not path.is_file():
-        raise ss.Stop(f"no {path}. Run\n      python3 nnunet-c/diagnostics/real_pairs_tables.py "
-                      f"{tables.ATLAS_OPTION}")
+        raise ss.Stop(f"no {path}. Run\n      python3 nnunet-c/diagnostics/real_pairs_tables.py")
     stored = path.read_text()
     rows = list(csv.DictReader(io.StringIO(stored)))
     for col in ("pair_id", "C_statement", "C_835_series", "rule_B6", "B5e_tilt_or_oblique", "reg_translation_mm"):
         if not rows or col not in rows[0]:
             raise ss.Stop(f"{path} has no column {col!r}: it was written by an older version. Move it away and "
-                          f"run\n      python3 nnunet-c/diagnostics/real_pairs_tables.py {tables.ATLAS_OPTION}")
-    statements = {r["C_statement"] for r in rows}
-    if len(statements) != 1 or not statements <= {"", tables.STATEMENT}:
-        raise ss.Stop(f"{path}: the column C_statement is not one statement for every row ({sorted(statements)})")
-    atlas_not_photon = statements == {tables.STATEMENT}
+                          f"run\n      python3 nnunet-c/diagnostics/real_pairs_tables.py")
     hits = [h for s in rp.OVERLAP_SETS for rec in (ov["sets"][s].get("patients") or {}).values()
             for h in rec["scans"]]
     if any("series_not_by_name" not in h for h in hits):
         raise ss.Stop(f"overlap.json was written before series were matched by file and grid. Move the three "
                       f"overlap files and pairs_all.csv away and run 12.5 and 12.6 again")
-    recs = tables.build(pairs, inv, al, ov, atlas_not_photon)
-    expected = tables.to_csv_text(pairs, recs, atlas_not_photon)
+    recs = tables.build(pairs, inv, al, ov)
+    expected = tables.to_csv_text(pairs, recs, ov)
     if expected != stored:
         want = list(csv.DictReader(io.StringIO(expected)))
         cols = Counter()
@@ -249,23 +250,25 @@ def check_stored(pairs, inv, al, ov, path: Path) -> Tuple[List[Dict], bool]:
             f"{path} is not what the current code makes of the series inventory, the alignment records and "
             f"overlap.json: {len(rows)} rows stored, {len(want)} expected; {bad_rows} row(s) differ"
             + (", in the column(s) " + ", ".join(f"{c} ({n})" for c, n in cols.most_common(8)) if cols else "")
-            + f". It is older than one of them. Move it away and run\n"
-              f"      python3 nnunet-c/diagnostics/real_pairs_tables.py"
-              f"{' ' + tables.ATLAS_OPTION if atlas_not_photon else ''}")
-    return recs, atlas_not_photon
+            + f". It is older than one of them, or than the code. Move it away and run\n"
+              f"      python3 nnunet-c/diagnostics/real_pairs_tables.py")
+    return recs
 
 
 def own_series_lines(recs: Sequence[Dict], ov: Dict) -> List[str]:
     lines = []
     for s in rp.OVERLAP_SETS:
-        own = {role: [r for r in recs if role in rp.own_series_roles(r[f"C_{s}_series"])] for role in rp.ROLES}
-        either = {r["pair_id"] for v in own.values() for r in v}
+        own = {role: {r["pair_id"]: rp.own_series(r[f"C_{s}_series"])[role] for r in recs
+                      if role in rp.own_series(r[f"C_{s}_series"])} for role in rp.ROLES}
+        train = {role: {pid for pid, split in v.items() if rp.in_train(split)} for role, v in own.items()}
+        either = set(own["thick"]) | set(own["thin"])
         other_name = {x.split(" of ")[1].split(" ")[0]
                       for rec in (ov["sets"][s].get("patients") or {}).values() for h in rec["scans"]
                       for x in h.get("series_not_by_name", [])}
-        lines.append(f"  {s}: pairs whose own thick series is a scan of the set {len(own['thick'])}, own thin series "
-                     f"{len(own['thin'])}, either {len(either)}; of them found by file or grid under another "
-                     f"name {len(other_name & either)}")
+        lines.append(f"  {s}: pairs whose own thick series is a scan of the set {len(own['thick'])} (in the train "
+                     f"split {len(train['thick'])}), own thin series {len(own['thin'])} (train "
+                     f"{len(train['thin'])}), either {len(either)} (train {len(train['thick'] | train['thin'])}); "
+                     f"of the {len(either)} found by file or grid under another name {len(other_name & either)}")
     return lines
 
 
@@ -296,6 +299,8 @@ def report(recs: Sequence[Dict], ov: Dict, listing: bool) -> int:
     print("\n3. The pair's own series in the training sets (all pairs of the pair list):")
     for line in own_series_lines(recs, ov):
         print(line)
+    for s in LIMITED_SERIES_SETS:
+        print(f"  the splits of {s} are those of: {ov['sets'][s].get('title', s)}")
 
     undecided = 0
     for k, (rule, text) in enumerate(OVERLAP_RULES.items(), start=4):
@@ -327,18 +332,20 @@ def report(recs: Sequence[Dict], ov: Dict, listing: bool) -> int:
 def run(csv_path: Path, out_dir: Path, listing: bool = False) -> int:
     pairs, inv, al, ov = tables.load_all(csv_path, out_dir)
     stored = out_dir / rp.PAIRS_CSV.name
-    recs, atlas_not_photon = check_stored(pairs, inv, al, ov, stored)
+    recs = check_stored(pairs, inv, al, ov, stored)
     print(f"[counts] pair list {csv_path} (sha256 {ss.sha256_file(csv_path)[:16]}), code {ss.git_head()}")
     print(f"[counts] {stored} ({len(recs)} rows) is what the current code makes of the series inventory, the "
           f"alignment records and overlap.json (code {ov.get('code', '?')}): checked, cell by cell")
-    print("[counts] atlas cases: " + (f"as stated in pairs_all.csv: {tables.STATEMENT}" if atlas_not_photon
-                                      else "no statement in pairs_all.csv"))
+    print("[counts] atlas cases of the training sets (rules 'C' and 'C limited' rest on this): "
+          + (tables.statement(ov) or "none in a training set"))
+    if overlap.test_note(ov["sets"]["test"]):
+        print(f"[counts] test subjects: {overlap.test_note(ov['sets']['test'])}")
     print("[counts] read only: nothing is written, no rule of pairs_all.csv changes, B6 stays suspended\n")
     return report(recs, ov, listing)
 
 
 # ── self-test (synthetic results in a temporary folder) ──────────────
-def _fixture(tmp: Path, atlas_unmapped: bool = False):
+def _fixture(tmp: Path, cnisp_not_read: bool = False):
     """20 pairs of 16 patients whose counts are worked out by hand in self_test."""
     import contextlib
     import json
@@ -356,7 +363,7 @@ def _fixture(tmp: Path, atlas_unmapped: bool = False):
         r("q07", "203", "203_20300101", 4.0, 0.6, "iso"),      # no common coverage
         r("q08", "204", "204_20300101", 5.0, 0.6, "iso"),      # not moved; another scan of the patient in 835
         r("q09", "205", "205_20300101", 5.0, 0.6, "iso"),      # not moved; own thick series in 835, by name
-        r("q10", "206", "206_20300101", 3.0, 0.6, "iso"),      # M2 only; own thin series in 835, by grid only
+        r("q10", "206", "206_20300101", 3.0, 0.6, "iso"),      # M2 only; own thin series in 835 (val), by grid only
         r("q11", "207", "207_20300101", 5.0, 0.6, "iso"),      # not moved; patient in stage 2
         r("q12", "208", "208_20300101", 4.5, 0.6, "iso"),      # M2 only; patient in the CNISP pool
         r("q13", "209", "209_20300101", 5.0, 0.9, "axial"),    # ISO
@@ -396,9 +403,11 @@ def _fixture(tmp: Path, atlas_unmapped: bool = False):
     overlap.add_case(S2, "207_20290101_CT_3", rp.photon_ids("207_20290101_CT_3"), "val", dataset="D855", case="d")
     SC = overlap.new_set("cnisp", "C3")
     overlap.add_case(SC, "208_20290101_CT_3", rp.photon_ids("208_20290101_CT_3"), "train", dataset="pool", case="e")
-    if atlas_unmapped:
-        SC["unmapped"]["atlas"] = {"cases": 6, "scans": 3, "examples": ["atlas_orbit0001"]}
+    SC["unmapped"]["atlas"] = {"cases": 6, "scans": 3, "examples": ["atlas_orbit0001"]}
+    if cnisp_not_read:
+        overlap.stop(SC, "could not be read: X")
     ST = overlap.new_set("test", "C4")
+    ST["unmapped"]["atlas"] = {"cases": 25, "scans": 25, "examples": [], "on_pair_grid": 0, "images_read": 25}
     for S in (S835, S2, SC):
         overlap.match_set(S, pairs, G1["keys"])
     grid = ((512, 512, 300), tuple(float(v) for v in range(12)))
@@ -421,7 +430,7 @@ def _fixture(tmp: Path, atlas_unmapped: bool = False):
                                                   "stage2_fold": 0})
     (out / rp.OVERLAP_JSON.name).write_text(json.dumps(ov))
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        tables.run(csv_path, out, not atlas_unmapped, check_counts=False)
+        tables.run(csv_path, out, check_counts=False)
     return csv_path, out, ov
 
 
@@ -432,8 +441,27 @@ def self_test() -> int:
     import tempfile
 
     assert NO_COVERAGE in inspect.getsource(alignment), "real_pairs_alignment.py no longer says " + NO_COVERAGE
-    assert rp.own_series_roles(rp.own_series_text("thin", "val")) == ("thin",)
-    assert rp.own_series_roles("2 other scan(s) of the patient, 1 of the same session") == ()
+    assert rp.own_series(rp.own_series_text("thin", "val")) == {"thin": "val"}
+    assert rp.own_series("2 other scan(s) of the patient, 1 of the same session") == {}
+
+    # 'C limited', pair by pair: stage 2 and CNISP by patient in either split; Dataset835 by the pair's own
+    # series, and only in the train split
+    def limited(series_835="", **cols):
+        rec = dict({"C_835": "none", "C_stage2": "none", "C_cnisp": "none"}, **cols)
+        return overlap_outcome(dict(rec, C_835_series=series_835), "C limited")
+    assert limited("thick series (train); 1 other scan(s) of the patient", C_835="train") == \
+        (rp.FAIL, "own thick series in the train split of 835")
+    assert limited("thick series (val)", C_835="val") == (rp.PASS, "")
+    assert limited("thick series (val); thin series (train)", C_835="train+val") == \
+        (rp.FAIL, "own thin series in the train split of 835")
+    assert limited("thick series (train+val)", C_835="train+val")[0] == rp.FAIL
+    assert limited("3 other scan(s) of the patient", C_835="train") == (rp.PASS, "")
+    assert limited(C_stage2="val") == (rp.FAIL, "patient in stage2 (val)")
+    assert limited("thick series (val)", C_835="val", C_cnisp="train")[0] == rp.FAIL
+    assert limited(C_cnisp="undetermined")[0] == rp.UNKNOWN and limited(C_835="undetermined")[0] == rp.UNKNOWN
+    assert limited("thick series (train)", C_835="train", C_cnisp="undetermined")[0] == rp.FAIL
+    print("[self-test] 'C limited' pair by pair: a Dataset835 scan counts only as the pair's own series in the "
+          "train split; stage 2 and CNISP by patient in either split: OK")
 
     def call(csv_path, out, **kw):
         buf, err = io.StringIO(), io.StringIO()
@@ -491,8 +519,9 @@ def self_test() -> int:
         want = {
             "'no C'": {"3 mm": "1 1 3 3 2 0 0", "4-4.5 mm": "1 1 2 2 1 0 0", "5 mm": "4 4 5 4 1 0 0",
                        ALL_BINS: "6 5 10 8 4 0 0"},
-            "'C limited'": {"3 mm": "1 1 2 2 1 1 0", "4-4.5 mm": "1 1 1 1 0 1 0", "5 mm": "2 2 3 2 1 2 0",
-                            ALL_BINS: "4 3 6 4 2 4 0"},
+            # q10 (own thin series in the validation split of 835) is not marked: 3 mm M2 is q01 q10 q20
+            "'C limited'": {"3 mm": "1 1 3 3 2 0 0", "4-4.5 mm": "1 1 1 1 0 1 0", "5 mm": "2 2 3 2 1 2 0",
+                            ALL_BINS: "4 3 7 5 3 3 0"},
             "'C'": {"3 mm": "1 1 2 2 1 1 0", "4-4.5 mm": "1 1 1 1 0 1 0", "5 mm": "1 1 2 1 1 3 0",
                     ALL_BINS: "3 2 5 3 2 5 0"},
         }
@@ -500,17 +529,23 @@ def self_test() -> int:
             head = next(ln for ln in lines if f"Overlap rule {rule}:" in ln)
             got = numbers(text, head)
             assert {b: " ".join(v) for b, v in got.items()} == by_bin, (rule, got)
-        assert "835: pairs whose own thick series is a scan of the set 1, own thin series 1, either 2; of them " \
-               "found by file or grid under another name 1" in text
+        assert ("835: pairs whose own thick series is a scan of the set 1 (in the train split 1), own thin "
+                "series 1 (train 0), either 2 (train 1); of the 2 found by file or grid under another name 1") in text
+        assert f"cnisp: 6 atlas cases (3 scans): {rp.ATLAS_RECORD}" in text
+        assert "[counts] test subjects: not determined: no mapping from the 25 atlas_orbit cases to PHOTON " \
+               "patients; 0 of 25 test images are on the grid of a pair series" in text
         row = next(ln for ln in lines if ln.strip().startswith("q10 "))
-        assert "moved, in M2" in row and "own thin series in 835" in row, row
+        assert "moved, in M2" in row and "marked: patient in 835 (val)" in row and row.rstrip().endswith("pass"), row
+        row = next(ln for ln in lines if ln.strip().startswith("q09 "))
+        assert row.rstrip().endswith("marked: own thick series in the train split of 835"), row
         row = next(ln for ln in lines if ln.strip().startswith("q08 "))
         assert "not moved (M1)" in row and "marked: patient in 835 (train)" in row and row.rstrip().endswith("pass"), row
         assert next(ln for ln in lines if ln.strip().startswith("q19 ")).split()[4:7] == ["moved", "beyond", "M2"]
         assert "COUNTS: printed, nothing was written; NOT DETERMINED for 1 pair(s) of the base" in lines[-1]
         print("[self-test] 20 synthetic pairs: the base in order, B6 per bin, and M1 and M2 per bin under the "
               "three overlap rules against counts worked out by hand (10 mm exactly is not 'below'; a series "
-              "found by grid under another name counts as the pair's own): OK")
+              "found by grid under another name is the pair's own; in the validation split it is not marked "
+              "by 'C limited'; atlas cases by the statement of 2026-12-22): OK")
         print("[self-test] nothing is written or changed in the results folder: OK")
 
         # a pairs_all.csv that is not what the current results give
@@ -533,22 +568,22 @@ def self_test() -> int:
         print("[self-test] a pairs_all.csv that differs from what the current results give, a missing one, and "
               "an overlap.json from before the match by file and grid each stop the count: OK")
 
-    # without the statement on atlas cases: the overlap rules that need the CNISP pool cannot decide
+    # a training set that could not be read: the overlap rules that need it cannot decide
     with tempfile.TemporaryDirectory() as tmp:
-        csv_path, out, _ = _fixture(Path(tmp), atlas_unmapped=True)
+        csv_path, out, _ = _fixture(Path(tmp), cnisp_not_read=True)
         code, text = call(csv_path, out)
-        assert code == 2 and "no statement in pairs_all.csv" in text
+        assert code == 2 and "none in a training set" in text
         lines = text.splitlines()
         for rule in ("'C'", "'C limited'"):
             got = numbers(text, next(ln for ln in lines if f"Overlap rule {rule}:" in ln))
-            # decided only where the patient is found by name: q09 q10 q11 q12 (and q08 under C) are marked
+            # decided only where another set marks the pair: q08 q09 q10 q11 under C, q09 q11 under C limited
             assert got[ALL_BINS][:4] == ["0", "0", "0", "0"], (rule, got)
-            assert got[ALL_BINS][5:] == (["5", "8"] if rule == "'C'" else ["4", "9"]), (rule, got)
+            assert got[ALL_BINS][5:] == (["4", "9"] if rule == "'C'" else ["2", "11"]), (rule, got)
         got = numbers(text, next(ln for ln in lines if "Overlap rule 'no C':" in ln))
         assert " ".join(got[ALL_BINS]) == "6 5 10 8 4 0 0", got
-        assert "an overlap rule cannot decide 17 pair-rule case(s)" in lines[-1], lines[-1]
-        print("[self-test] without the statement on atlas cases the overlap rules decide only the patients "
-              "found by name; the other pairs are 'undetermined' and counted nowhere: OK")
+        assert "an overlap rule cannot decide 20 pair-rule case(s)" in lines[-1], lines[-1]
+        print("[self-test] with a training set that could not be read, the overlap rules decide only the "
+              "pairs another set marks; the other pairs are 'undetermined' and counted nowhere: OK")
 
     print("SELF-TEST PASS")
     return 0
