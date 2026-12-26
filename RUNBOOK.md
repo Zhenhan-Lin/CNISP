@@ -1219,3 +1219,50 @@ before section 14 (E1b).
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/cnisp_prior_offset.py
 ```
 Look at: the table `Per case and step` (native slice spacing, iso spacing, `(native - iso) / 2`, `(a) - (b)`, `(a) - (c)`), the lines `skipped`, the table `Mean by native slice spacing` (is `mean (a)-(b)` near `(native - iso) / 2` or near 0), and the slice spacing of the stage-2 training scans (min, median, max). Paste all of it.
+
+## 14. The five methods on the real thick/thin pairs (E1b)
+
+Everything is written under `nnunet-c/real_pairs/e1b/` (ignored by git). Nothing is
+written under `/nfs/masi`, and nothing of the main table is touched. Needs
+`selection.csv` and `selection_rules.txt` of section 12, the B6 records in
+`nnunet-c/real_pairs/alignment/`, the environment of section 0 and the output of
+section 13.
+
+`e1b_run.py` first resolves every path and checkpoint and stops before the GPU is
+used when one is missing, when the pair list, `pairs_all.csv` or `selection.csv` is
+not the file `selection_rules.txt` records, or when the iso spacing the launcher
+resolves is not the voxel size of the stored test inputs of the main evaluation.
+`<GPU>` is the id chosen after `nvidia-smi`.
+
+### 14.1 Check run (three parts, then it stops)
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_run.py --check --gpu <GPU>
+```
+Look at: part `1.` (lines `ok` / `FAIL`: the stage-1 mask on the fine grid, the stage-2 grid, the CT channel, control B's prior, U-CRC, D1 against the files of the main evaluation; CNISP and C-CRC with the two-fit yardstick), part `2.` (only when the rule gives another k than 9), part `3.` per pair (label mapping, fine grid, first and last centres of the stage-2 grid, volumes, globe centroid distances, the offset of control C's prior, Dice and centroid distance before and after B6's move for the moved pair, time per step), and the last line `CHECK RUN:`. Paste all of it, and send the PNGs of `nnunet-c/real_pairs/e1b/check/png/`. A second check run needs `--force` (an existing output is never reused).
+
+### 14.2 Full run (after the go)
+
+```bash
+nohup python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_run.py --all --gpu <GPU> > /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/e1b/run_all.log 2>&1 &
+```
+
+```bash
+tail -f /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/e1b/run_all.log
+```
+Look at: one line `done <pair>` per pair, lines `FAILED`, and the last line `FULL RUN:`. After an interruption the same command with `--resume` skips the pairs whose records match the current checkpoints and commit; a pair is copied to its place only when all its outputs are finished.
+
+### 14.3 Volume set after the border rule, metrics, statistics (no GPU)
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_volume_set.py
+```
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_metrics.py
+```
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_stats.py
+```
+Look at: the pairs that left the volume set and why; the three analyses of the statistics (`main`, `sensitivity ('C' sets)`, `sensitivity (Dice without the pairs cut by the image border)`). Paste all of it.

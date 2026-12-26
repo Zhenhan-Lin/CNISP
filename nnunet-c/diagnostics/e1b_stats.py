@@ -20,7 +20,10 @@ Rules (all printed with the result)
     Holm         over all tests of an endpoint in one analysis: every tested
                  comparison of both bins together
     no test      a set with fewer than 6 patients in a bin is described, not tested
-    sensitivity  the same for the two 'C' sets, as its own analysis (its own Holm)
+    sensitivity  the same for the two 'C' sets, as its own analysis (its own Holm);
+                 and the Dice endpoint without the pairs cut by the image border
+                 (the pairs that left the volume set by the border rule), as its
+                 own analysis; the primary Dice analysis keeps them
     described    per structure: the signed volume difference (mL and %), per
                  patient, without a test
 
@@ -45,7 +48,13 @@ from lib import real_pairs as rp  # noqa: E402
 from lib import e1b  # noqa: E402
 
 METRICS_CSV = e1b.E1B_DIR / "metrics_long.csv"
-ANALYSES = OrderedDict([("main", 1), ("sensitivity ('C' sets)", 2)])     # index into e1b.ENDPOINTS[...]
+BORDER = "sensitivity (Dice without the pairs cut by the image border)"
+# analysis -> {endpoint: the sets a pair must be 'yes' in}
+ANALYSES = OrderedDict([
+    ("main", OrderedDict((k, v[1]) for k, v in e1b.ENDPOINTS.items())),
+    ("sensitivity ('C' sets)", OrderedDict((k, v[2]) for k, v in e1b.ENDPOINTS.items())),
+    (BORDER, OrderedDict([("macro Dice", ("dice_set", "volume_set_final"))])),
+])
 OUT_FIELDS = ("analysis", "endpoint", "bin", "kind", "first", "second", "structure", "pairs", "patients",
               "mean_first", "mean_second", "mean", "median", "min", "max", "ci_lo", "ci_hi", "n_above",
               "n_below", "p", "p_holm", "tested")
@@ -72,13 +81,16 @@ def fmt(v, spec=".4f") -> str:
     return "-" if v is None or (isinstance(v, float) and not math.isfinite(v)) else format(v, spec)
 
 
-def analyse(rows: Sequence[Dict], which: int) -> List[Dict]:
-    """The records of one analysis (which = 1: main sets, 2: the 'C' sets)."""
+def analyse(rows: Sequence[Dict], which) -> List[Dict]:
+    """The records of one analysis: ``which`` is {endpoint: sets}, or 1 (the main
+    sets) or 2 (the 'C' sets)."""
     import numpy as np
     methods = list(e1b.METHODS)
     out: List[Dict] = []
-    for endpoint, spec in e1b.ENDPOINTS.items():
-        column, sets = spec[0], spec[which]
+    if isinstance(which, int):
+        which = list(ANALYSES.values())[which - 1]
+    for endpoint, sets in which.items():
+        column = e1b.ENDPOINTS[endpoint][0]
         tests: List[Dict] = []
         for b in e1b.BINS:
             per, n_pairs = e1b.patient_means(rows, column, sets, b, methods)
@@ -139,6 +151,8 @@ def print_rules() -> None:
     for name, spec in e1b.ENDPOINTS.items():
         print(f"  endpoint '{name}': pairs that are '{rp.YES}' in {' and '.join(spec[1])} "
               f"(sensitivity: {' and '.join(spec[2])})")
+    print(f"  the primary Dice analysis keeps the pairs cut by the image border; '{BORDER}' is the same analysis "
+          f"on the pairs that are '{rp.YES}' in {' and '.join(ANALYSES[BORDER]['macro Dice'])}")
     print("  comparisons (difference = first - second): "
           + "; ".join(f"{e1b.METHODS[a]} - {e1b.METHODS[c]}" for a, c in e1b.COMPARISONS))
     print("  test: two-sided exact Wilcoxon signed-rank test on the patient-level paired differences (zero "
@@ -157,7 +171,7 @@ def report(rows: Sequence[Dict]) -> List[Dict]:
         recs = analyse(rows, which)
         print("=" * 110)
         print(f"ANALYSIS: {analysis}")
-        for endpoint in e1b.ENDPOINTS:
+        for endpoint in which:
             better = "higher is better" if e1b.ENDPOINTS[endpoint][0] == "dice" else "lower is better"
             for b in e1b.BINS:
                 sub = [r for r in recs if r["endpoint"] == endpoint and r["bin"] == b]
@@ -320,6 +334,13 @@ def self_test() -> int:
     assert r["patients"] == 4                               # volume_set_C and volume_set_final together
     print("  ok    volume endpoint: only pairs still in the volume set after the border rule (7 of 8 patients); "
           "sensitivity: the 'C' sets (4 patients -> described, not tested)")
+    border = analyse(rows, ANALYSES[BORDER])
+    assert {x["endpoint"] for x in border} == {"macro Dice"}
+    r = [x for x in border if x["bin"] == "4-5 mm" and x["kind"] == "comparison" and x["first"] == "c_crc"
+         and x["second"] == "nnunet"][0]
+    assert r["patients"] == 7 and r["pairs"] == 8 and abs(r["p"] - 2 / 128) < 1e-15   # the main analysis: 8 and 9
+    print("  ok    Dice without the pairs cut by the image border: its own analysis (7 of 8 patients, its own "
+          "Holm); the main Dice analysis keeps them")
     desc = describe_structures(rows, ("volume_set", "volume_set_final"))
     r = [x for x in desc if x["bin"] == "4-5 mm" and x["first"] == "d1" and x["structure"] == "Globe"
          and x["endpoint"].endswith("(mL)")][0]

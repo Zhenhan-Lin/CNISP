@@ -424,6 +424,118 @@ def load_checked_selection(out_dir=rp.OUT_DIR, pair_csv=rp.PAIR_CSV, printer=pri
     for k, p in files.items():
         printer(f"[e1b] {k}: {p} sha256 {actual[k][:16]}.. = selection_rules.txt")
     n = {s: sum(in_set(r, s) for r in rows) for s in SETS}
-    printer(f"[e1b] sets: " + ", ".join(f"{s} {n[s]}" for s in SETS)
+    printer("[e1b] sets: " + ", ".join(f"{s} {n[s]}" for s in SETS)
             + "; the Dice set and both 'C' sets are inside the volume set")
     return rows
+
+
+# ── the virtual fine grid of a thick series (decision of 2026-12-26) ──
+FINE_TARGET_MM = 0.5         # k is the integer nearest to (slice spacing / this), a half rounds up
+DICE_EQUAL = 0.999           # "equal" for a prediction that GPU inference does not reproduce bit by bit
+
+
+def slice_axis_of(affine) -> Tuple[int, float, int]:
+    """(voxel axis, voxel size, closest world axis) of the slice direction of a
+    thick series: the voxel axis with the largest voxel size. Stops when no axis
+    is the largest by more than 0.1 %."""
+    a = np.asarray(affine, dtype=float)
+    sp = np.linalg.norm(a[:3, :3], axis=0)
+    ax = int(np.argmax(sp))
+    rest = float(np.max(np.delete(sp, ax)))
+    if sp[ax] - rest <= 1e-3 * sp[ax]:
+        raise ss.Stop(f"voxel sizes {np.round(sp, 4).tolist()}: no axis is the thick one")
+    return ax, float(sp[ax]), int(np.argmax(np.abs(a[:3, ax])))
+
+
+def fine_k(slice_mm: float, forced: Optional[int] = None) -> int:
+    if forced is not None:
+        if int(forced) < 1:
+            raise ss.Stop(f"k must be a positive integer, not {forced!r}")
+        return int(forced)
+    return max(1, int(math.floor(float(slice_mm) / FINE_TARGET_MM + 0.5)))
+
+
+def fine_grid(shape, affine, forced_k: Optional[int] = None) -> Dict:
+    """The virtual fine grid of a thick series, from that series alone: its
+    in-plane grid and directions, slice spacing s / k, (N - 1) k + 1 slices, the
+    first and the last slice centre on the thick series' own."""
+    a = np.asarray(affine, dtype=float)
+    ax, s, world = slice_axis_of(a)
+    k = fine_k(s, forced_k)
+    fa = a.copy()
+    fa[:3, ax] = a[:3, ax] / k
+    fs = [int(x) for x in shape[:3]]
+    fs[ax] = (fs[ax] - 1) * k + 1
+    return {"k": k, "axis": ax, "world_axis": world, "thick_mm": s, "fine_mm": s / k,
+            "shape": tuple(fs), "affine": fa}
+
+
+def expected_prior_offset(fine_mm: float, iso_mm: float) -> float:
+    """(dense slice spacing - iso) / 2: where map_iso_results_to_native puts the
+    isotropic CNISP mask relative to the dense path (cnisp_prior_offset.py)."""
+    return (float(fine_mm) - float(iso_mm)) / 2.0
+
+
+def grid_ends(thick_shape, thick_affine, grid_shape, grid_affine) -> Dict:
+    """First and last voxel centres of a stage-2 grid against the thick series',
+    along the thick series' slice direction (mm; positive = beyond the series)."""
+    ax, s, _ = slice_axis_of(thick_affine)
+    u = np.asarray(thick_affine, dtype=float)[:3, ax] / s
+    t0, t1 = first_last_centres(thick_affine, thick_shape, ax)
+    gax = int(np.argmax(np.abs(np.asarray(grid_affine, dtype=float)[:3, :3].T @ u)))
+    g0, g1 = first_last_centres(grid_affine, grid_shape, gax)
+    return {"thick_first": t0.tolist(), "thick_last": t1.tolist(), "grid_first": g0.tolist(),
+            "grid_last": g1.tolist(), "first_offset_mm": float(np.dot(g0 - t0, u)),
+            "beyond_last_mm": float(np.dot(g1 - t1, u)), "grid_axis": gax}
+
+
+def dice_arrays(a, b, lab: Dict[str, int]) -> "OrderedDict[str, float]":
+    """Dice per structure of two arrays on one grid (NaN when both are empty)."""
+    out = OrderedDict()
+    for s, v in lab.items():
+        x, y = np.asarray(a) == v, np.asarray(b) == v
+        d = int(x.sum()) + int(y.sum())
+        out[s] = float("nan") if d == 0 else 2.0 * int((x & y).sum()) / d
+    return out
+
+
+def compare_on_common(a, a_affine, b, b_affine, atol: float = 1e-3) -> Dict:
+    """Two arrays whose grids should be one grid of which each covers a leading
+    part: the affines must agree, the arrays are compared on the common index
+    range. -> {same_grid, common_shape, n_differ, max_abs}"""
+    same = bool(np.allclose(np.asarray(a_affine, dtype=float), np.asarray(b_affine, dtype=float), atol=atol))
+    shp = tuple(int(min(x, y)) for x, y in zip(a.shape[:3], b.shape[:3]))
+    sl = tuple(slice(0, n) for n in shp)
+    x, y = np.asarray(a)[sl], np.asarray(b)[sl]
+    diff = x != y
+    return {"same_grid": same, "shape_a": tuple(int(v) for v in a.shape[:3]),
+            "shape_b": tuple(int(v) for v in b.shape[:3]), "common_shape": shp, "n_differ": int(diff.sum()),
+            "max_abs": float(np.abs(x.astype(np.float64) - y.astype(np.float64)).max()) if diff.any() else 0.0}
+
+
+# ── never reuse an output: fail, --force, or --resume on a matching record ──
+def record_problems(rec: Optional[Dict], file_sha: Optional[str], checkpoint_sha: Dict[str, str],
+                    commit: str) -> List[str]:
+    """Why a stored output must not be skipped by --resume ([] = it may)."""
+    if file_sha is None:
+        return ["the file is missing"]
+    if rec is None:
+        return ["no provenance record"]
+    out = []
+    if rec.get("sha256") != file_sha:
+        out.append("the file is not the one the record was written for")
+    if rec.get("code_commit") != commit:
+        out.append(f"made by commit {rec.get('code_commit')}, now {commit}")
+    got = {k: (v or {}).get("sha256") for k, v in (rec.get("checkpoints") or {}).items()}
+    if got != dict(checkpoint_sha):
+        out.append("made with other checkpoints than the current ones")
+    return out
+
+
+def decide_unit(exists: Sequence[bool], problems: Sequence[Sequence[str]], resume: bool, force: bool) -> str:
+    """'run' | 'skip' | 'fail' for one unit from its expected output files."""
+    if not any(exists):
+        return "run"
+    if resume and all(exists) and not any(problems):
+        return "skip"
+    return "run" if force else "fail"
