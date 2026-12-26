@@ -13,7 +13,10 @@ For every (case, step) of control C's stored test input:
   (a) the foreground of control C's prior as stored in its test input
       (prevsegTs/<case>.nii.gz; the channels <case>_0001.. of a stacked input)
   (b) the foreground of the CNISP mask of the same case and step placed by the
-      dense path: the file the paper's index names for the arm "CNISP+nnUNet"
+      dense path: native_space_step_XX/ of the CNISP run that control C is
+      built on (lib/prelabel.py::_c_prelabel_path, the run the iso prior was
+      emitted by). Whether the paper's index names the same file for its CNISP
+      arm is counted and printed.
   (c) the foreground of control B's prior as stored in its test input
 The centroid is the mean world position of the foreground voxels. A difference
 is its component along the slice axis of the native grid of (b), positive
@@ -174,25 +177,37 @@ def run(args) -> int:
     cases = ss.load_json(map_c)["cases"]
     arm = rg.arm_labels()["ARM_CNISP"]
     cnisp = {(p["case"], p["step"]): p for p in rg.arm_pairs(ss.load_json(args.mask_index), arm)}
+    from lib.config import load_corrector_config
+    from lib import prelabel as pre
+    cfg = load_corrector_config(args.config or str(ss.NNUNET_C / "configs" / "corrector.yaml"), caller_file=__file__)
+    run_dir = pre._cnisp_run_dir(cfg)
     print(f"[prior-offset] code {ss.git_head()}; nothing is written")
     print(f"[prior-offset] (a) control C's stored prior: {dir_c}")
-    print(f"[prior-offset] (b) the files of arm {arm!r} in {args.mask_index} ({len(cnisp)} entries)")
+    print(f"[prior-offset] (b) the dense-path masks of the CNISP run control C is built on: "
+          f"{run_dir}/native_space_step_XX/")
     print(f"[prior-offset] (c) control B's stored prior: {dir_b}")
     print(f"[prior-offset] slice axis: world axis {ras_axis} (cnisp_slice_step_axis in {cfg_yaml}); a difference "
           f"is positive towards higher slice indices of the native grid of (b)")
     print(f"[prior-offset] iso spacing in the config (PREDICT_ISO_MM): {env_c.get('PREDICT_ISO_MM', '-')}\n")
 
     rows, skipped, layouts = [], [], set()
+    in_index = {"same file": 0, "another file": 0, "no entry": 0}
     for cid in sorted(cases, key=lambda c: (cases[c]["source_id"], int(cases[c]["step"]))):
         sid, step = str(cases[cid]["source_id"]), int(cases[cid]["step"])
-        entry = cnisp.get((sid, step))
         a = load_prior(dir_c, cid)
-        if entry is None or a is None or not Path(entry["pred_path"]).is_file():
-            skipped.append((cid, "no entry of the CNISP arm in the index" if entry is None else
-                            "control C's prior is not stored" if a is None else f"missing {entry['pred_path']}"))
+        try:
+            b_path = Path(pre._c_prelabel_path(cfg, sid, step))
+        except (FileNotFoundError, KeyError) as e:
+            b_path, why_b = None, str(e)
+        if a is None or b_path is None or not b_path.is_file():
+            skipped.append((cid, "control C's prior is not stored" if a is None else
+                            why_b if b_path is None else f"missing {b_path}"))
             continue
+        entry = cnisp.get((sid, step))
+        in_index["same file" if entry and Path(entry["pred_path"]).resolve() == b_path.resolve() else
+                 "another file" if entry else "no entry"] += 1
         layouts.add(a[2])
-        b_img = nib.load(entry["pred_path"])
+        b_img = nib.load(str(b_path))
         c = load_prior(dir_b, cid)
         m = measure(a[:2], (np.asanyarray(b_img.dataobj) > 0, b_img.affine), None if c is None else c[:2], ras_axis)
         rows.append({"case": sid, "step": step, **m})
@@ -207,6 +222,8 @@ def run(args) -> int:
                      f(r["a_b"]), f(r["a_c"])] for r in rows]))
     for cid, why in skipped:
         print(f"  skipped {cid}: {why}")
+    print(f"  the paper's index ({args.mask_index}), arm {arm!r}, for these case-steps: "
+          + ", ".join(f"{k} {v}" for k, v in in_index.items()))
     print("\nMean by native slice spacing, mm")
     body = []
     for e in by_spacing(rows):
