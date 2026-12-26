@@ -775,6 +775,21 @@ python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/regenerate
 ```
 Look at: as the summary above, with 'Single-stage' among the arms of the per-arm blocks.
 
+The bucket table (macro Dice per slice-spacing bucket for every arm; it prints, it
+writes nothing), once with the observation as unit (the format of the paper's
+table) and once with the subject as unit. On the paper's table first, then on the
+new one:
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/bucket_table.py --table /fs5/p_masi/linz18/local_projects/CNISP/comparison/viz/evaluation__thick/metrics_long.csv
+```
+Look at: `UNIT = observation`: the columns of 'nnUNet', 'CNISP' and 'Oracle' against the paper's table, and which of the two star columns (exact p, normal approximation) gives the paper's stars.
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/bucket_table.py --fold 0 --selection all --with-single-stage
+```
+Look at: `pairs every arm has (used below): 115`; the two tables and the tests under each.
+
 ### 11.12 Figures of the new table (no GPU)
 
 The figures are drawn by the drivers that drew the paper's
