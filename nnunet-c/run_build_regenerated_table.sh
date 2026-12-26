@@ -10,6 +10,12 @@
 #    provenance.json, with other pairs than the table's, with predictions older
 #    than its checkpoint, or without a PASS record of the alignment check.
 # 2. simulation/evaluation/build_metrics.py writes the new CSV from that index.
+#    With with_single_stage only the "Single-stage" rows are computed
+#    (build_regenerated_index.py assemble); the rows of the other arms are copied
+#    from metrics_long_regenerated_fold<f>_<selection>.csv, which must exist: its
+#    path and sha256 are in the record, a missing or doubled row stops the run,
+#    and three observations per copied arm are computed again and must equal the
+#    file within 1e-9.
 # 3. scripts/build_regenerated_index.py check: the rows of the unchanged arms
 #    against the paper's metrics_long.csv.
 #
@@ -42,8 +48,16 @@ CSV="$(echo "$OUT" | sed -n 's/^CSV=//p')"
 [[ -n "$INDEX" && -n "$CSV" ]] || { echo "STOP: the index was not written" >&2; exit 2; }
 [[ -e "$CSV" ]] && { echo "STOP: $CSV exists; nothing is overwritten" >&2; exit 2; }
 
-echo "[table] build_metrics.py -> $CSV"
-python3 "$REPO_ROOT/simulation/evaluation/build_metrics.py" --mask-index "$INDEX" --out-csv "$CSV"
+if [[ ${#WITH[@]} -gt 0 ]]; then
+    # only the "Single-stage" rows are computed; the other arms' rows are copied
+    # from the table of the same fold and selection without the single stage
+    echo "[table] assemble -> $CSV"
+    python3 "$HERE/scripts/build_regenerated_index.py" assemble --fold "$FOLD" \
+        --selection "$SELECTION" "${WITH[@]}"
+else
+    echo "[table] build_metrics.py -> $CSV"
+    python3 "$REPO_ROOT/simulation/evaluation/build_metrics.py" --mask-index "$INDEX" --out-csv "$CSV"
+fi
 
 python3 "$HERE/scripts/build_regenerated_index.py" check --fold "$FOLD" \
     --selection "$SELECTION" "${WITH[@]}"

@@ -25,9 +25,19 @@ It refuses
   * an arm (B, C, Single-stage) without a PASS record of the alignment check for
     exactly the prediction files that are there now.
 
-    build   derive and write the index and its record (commit, provenance files)
-    check   after build_metrics.py: the rows of the unchanged arms in the new CSV
-            against the paper's metrics_long.csv, and the pairs per arm
+    build     derive and write the index and its record (commit, provenance files)
+    assemble  (--with-single-stage only) write the new CSV without computing the
+              other arms again: only the "Single-stage" rows are computed; the
+              rows of every other arm are copied, as text, from the table of the
+              same fold and selection without the single stage
+              (metrics_long_regenerated_fold<f>_<selection>.csv), whose path and
+              sha256 the record holds. It refuses when an expected (arm, case,
+              step, structure) row is missing or doubled there, when that table
+              was built from other prediction files, or when one of three
+              observations per reused arm, computed again with the current code,
+              differs from the file by more than 1e-9.
+    check     after the CSV is written: the rows of the unchanged arms in the new
+              CSV against the paper's metrics_long.csv, and the pairs per arm
 
     python3 nnunet-c/scripts/build_regenerated_index.py build --fold 0 --selection all
     python3 nnunet-c/scripts/build_regenerated_index.py --self-test
@@ -136,6 +146,80 @@ def compare_unchanged(new_rows, paper_rows, arms: Sequence[str], metrics: Sequen
     return n, diffs
 
 
+# ── reusing the rows of a table that exists (assemble) ───────────────
+REUSE_ATOL = 1e-9
+N_RECOMPUTED = 3                      # observations per reused arm computed again with the current code
+ROW_KEY = ("arm", "case", "step", "mode")
+
+
+def obs_key(e: Dict) -> Tuple[str, str, int, str]:
+    return (str(e["arm"]), str(e["case"]), int(e["step"]), str(e["mode"]))
+
+
+def reuse_problems(expected: Sequence[Tuple[str, str, int, str]], rows: Sequence[Dict],
+                   structures: Sequence[str]) -> List[str]:
+    """``expected``: the (arm, case, step, mode) of every reused index entry;
+    ``rows``: the rows of the table they are taken from. Every expected
+    observation must have each structure exactly once, and the table must hold
+    no other observation of these arms."""
+    count: Dict[Tuple, int] = {}
+    for r in rows:
+        k = obs_key(r) + (str(r["structure"]),)
+        count[k] = count.get(k, 0) + 1
+    want, out = set(expected), []
+    if len(want) != len(expected):
+        out.append("the index names an observation twice")
+    for k in sorted(want):
+        for s in structures:
+            n = count.get(k + (s,), 0)
+            if n != 1:
+                out.append(f"{k + (s,)}: {'missing' if n == 0 else f'{n} rows'}")
+    arms = {k[0] for k in want}
+    extra = sorted({k[:4] for k in count if k[0] in arms and k[:4] not in want})
+    if extra:
+        out.append(f"{len(extra)} observation(s) of the reused arms are not in the index, e.g. {extra[:3]}")
+    odd = sorted({k[4] for k in count if k[:4] in want} - set(structures))
+    if odd:
+        out.append(f"structures {odd} are not {list(structures)}")
+    return out
+
+
+def pick_recomputed(entries: Sequence[Dict], n: int = N_RECOMPUTED) -> List[Dict]:
+    """Per arm: the first, the middle and the last entry in (case, step) order."""
+    by_arm: Dict[str, List[Dict]] = {}
+    for e in entries:
+        by_arm.setdefault(str(e["arm"]), []).append(e)
+    out = []
+    for arm in sorted(by_arm):
+        es = sorted(by_arm[arm], key=lambda e: (str(e["case"]), int(e["step"])))
+        idx = sorted({round(i * (len(es) - 1) / max(n - 1, 1)) for i in range(n)}) if es else []
+        out += [es[i] for i in idx]
+    return out
+
+
+def value_differences(new_rows: Sequence[Dict], file_rows: Sequence[Dict], columns: Sequence[str],
+                      atol: float = REUSE_ATOL) -> List[str]:
+    """Rows computed now against the rows of the file (values of the file are text)."""
+    idx = {obs_key(r) + (str(r["structure"]),): r for r in file_rows}
+    out = []
+    for r in new_rows:
+        k = obs_key(r) + (str(r["structure"]),)
+        f = idx.get(k)
+        if f is None:
+            out.append(f"{k}: not in the file")
+            continue
+        for c in columns:
+            try:
+                a, b = float(r[c]), float(f[c]) if str(f[c]) != "" else float("nan")
+            except (TypeError, ValueError):
+                if str(r[c]) != str(f[c]):
+                    out.append(f"{k} {c}: file {f[c]!r}, now {r[c]!r}")
+                continue
+            if (math.isnan(a) != math.isnan(b)) or (not math.isnan(a) and abs(a - b) > atol):
+                out.append(f"{k} {c}: file {b!r}, now {a!r} (difference {a - b:+.3e})")
+    return out
+
+
 # ── the disk ─────────────────────────────────────────────────────────
 def gate_arm(control: str, env: Dict[str, str], fold, selection: str, cids: Sequence[str]) -> Dict:
     """provenance.json and the alignment record of one regenerated arm."""
@@ -218,6 +302,7 @@ def run_build(args) -> int:
                    "selection": args.selection, "with_single_stage": bool(args.with_single_stage),
                    "paper_mask_index": str(paper_index_p), "paper_mask_index_sha256": ss.sha256_file(paper_index_p),
                    "entries_per_arm": counts, "redirected_arms": sorted(redirect), "provenance": prov,
+                   "reused_rows": reuse_source(args) if args.with_single_stage else None,
                    "checkpoint": rg.EVAL_CHK, "git_head": ss.git_head(),
                    "created": time.strftime("%Y-%m-%d %H:%M:%S %Z")}, f, indent=1)
     print(f"[table] entries per arm: {counts}")
@@ -225,6 +310,98 @@ def run_build(args) -> int:
     print(f"[table] record -> {t['record']}")
     print(f"INDEX={t['index']}")
     print(f"CSV={t['csv']}")
+    return 0
+
+
+def reuse_source(args) -> Dict:
+    """The table whose rows `assemble` copies: the one of the same fold and
+    selection without the single stage. It must exist, with its index and record,
+    and must have been built from the regenerated predictions that are there now."""
+    src = rg.table_names(args.metrics_csv, args.fold, args.selection, False)
+    missing = [str(src[k]) for k in ("csv", "index", "record") if not src[k].is_file()]
+    if missing:
+        raise ss.Stop("the table without the single stage is not there:\n      " + "\n      ".join(missing)
+                      + f"\n      Build it first: bash nnunet-c/run_build_regenerated_table.sh {args.fold} "
+                        f"{args.selection}")
+    return {"csv": str(src["csv"]), "sha256": ss.sha256_file(src["csv"]),
+            "index": str(src["index"]), "index_sha256": ss.sha256_file(src["index"]),
+            "record": str(src["record"]), "record_sha256": ss.sha256_file(src["record"])}
+
+
+def run_assemble(args) -> int:
+    import csv
+    import io
+    if not args.with_single_stage:
+        raise ss.Stop("assemble is for --with-single-stage; the table without it is computed by build_metrics.py")
+    t = rg.table_names(args.metrics_csv, args.fold, args.selection, True)
+    ss.refuse_overwrite(t["csv"])
+    for k in ("index", "record"):
+        if not t[k].is_file():
+            raise ss.Stop(f"no {t[k]}: run build first")
+    rec, index = ss.load_json(t["record"]), ss.load_json(t["index"])
+    src = rec.get("reused_rows")
+    if not src:
+        raise ss.Stop(f"{t['record']} names no table to take rows from (it was written by an older build): "
+                      f"move the index and the record away and run build again")
+    now = reuse_source(args)
+    changed = [k for k in ("sha256", "index_sha256", "record_sha256") if now[k] != src[k]]
+    if changed:
+        raise ss.Stop(f"{src['csv']} or its index or record changed since build ({changed})")
+    src_rec, src_index = ss.load_json(src["record"]), ss.load_json(src["index"])
+    single = [e for e in index if e["arm"] == ss.S_ARM]
+    reused = [e for e in index if e["arm"] != ss.S_ARM]
+    if not single:
+        raise ss.Stop(f"{t['index']} has no entry of arm {ss.S_ARM!r}")
+    # the same prediction files: the entries, and the provenance of the regenerated arms
+    if sorted(json.dumps(e, sort_keys=True) for e in reused) != sorted(json.dumps(e, sort_keys=True) for e in src_index):
+        raise ss.Stop(f"the entries of the reused arms in {t['index']} are not the entries of {src['index']}")
+    for arm in rec["redirected_arms"]:
+        a, b = rec["provenance"][arm], (src_rec.get("provenance") or {}).get(arm) or {}
+        if a.get("sha256") != b.get("sha256") or a.get("checkpoint_sha256") != b.get("checkpoint_sha256"):
+            raise ss.Stop(f"arm {arm!r}: {src['csv']} was built from predictions with another provenance.json "
+                          f"or checkpoint than the ones there now")
+    metrics = ss.import_evaluation("metrics")
+    structures = list(metrics.STRUCTURES)
+    with open(src["csv"], newline="") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        lines = [row for row in reader]
+    rows = [dict(zip(header, row)) for row in lines]
+    bad = reuse_problems([obs_key(e) for e in reused], rows, structures)
+    if bad:
+        raise ss.Stop(f"{src['csv']} cannot be reused:\n" + "\n".join(f"      - {b}" for b in bad[:20])
+                      + (f"\n      ... {len(bad) - 20} more" if len(bad) > 20 else ""))
+    print(f"[table] reused: {len(rows)} rows of {len(reused)} observations from {src['csv']} "
+          f"(sha256 {src['sha256'][:16]}..)")
+    picked = pick_recomputed(reused)
+    print(f"[table] computing {len(picked)} reused observations again with the current code "
+          f"({N_RECOMPUTED} per arm: first, middle, last in (case, step) order)")
+    again = metrics.build_metrics_table(picked, progress=True)
+    if list(again.columns) != header:
+        raise ss.Stop(f"the columns computed now {list(again.columns)} are not those of {src['csv']} {header}")
+    value_cols = [c for c in header if c not in ROW_KEY + ("structure",)]
+    diffs = value_differences(again.to_dict("records"), rows, value_cols)
+    if diffs:
+        for d in diffs[:10]:
+            print(f"  DIFFERS  {d}")
+        raise ss.Stop(f"{len(diffs)} value(s) computed now differ from {src['csv']} by more than {REUSE_ATOL:g}: "
+                      f"its rows are not reused. Nothing was written.")
+    print(f"[table] {len(again)} rows computed again equal the file within {REUSE_ATOL:g} on {value_cols}")
+    print(f"[table] computing arm {ss.S_ARM!r}: {len(single)} observations")
+    new = metrics.build_metrics_table(single, progress=True)
+    if list(new.columns) != header:
+        raise ss.Stop(f"the columns of the new rows {list(new.columns)} are not those of {src['csv']} {header}")
+    bad = reuse_problems([obs_key(e) for e in single], new.astype({"case": str}).to_dict("records"), structures)
+    if bad:
+        raise ss.Stop(f"the rows of arm {ss.S_ARM!r} are not complete: {bad[:5]}")
+    buf = io.StringIO()
+    new.to_csv(buf, index=False, header=False)
+    with open(t["csv"], "x", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(header)
+        w.writerows(lines)
+        f.write(buf.getvalue())
+    print(f"[table] {t['csv']}: {len(lines)} rows copied + {len(new)} rows of arm {ss.S_ARM!r}")
     return 0
 
 
@@ -321,13 +498,38 @@ def _selftest() -> int:
     assert n == 0 and len(diffs) == 1
     print("  ok    after build_metrics.py: rows of the unchanged arms must equal the paper's (NaN equals NaN; a "
           "changed value, or a row the paper lacks, is reported); the regenerated arms are not compared here")
+    S = ["Globe", "Fat"]
+    obs = [("B", "a", 3, "thick"), ("B", "a", 6, "thick"), ("N", "a", 3, "thick")]
+    full = [{"arm": k[0], "case": k[1], "step": str(k[2]), "mode": k[3], "structure": s, "dice": "0.5", "assd": ""}
+            for k in obs for s in S]
+    assert reuse_problems(obs, full, S) == []
+    assert len(reuse_problems(obs, full[1:], S)) == 1 and "missing" in reuse_problems(obs, full[1:], S)[0]
+    assert "2 rows" in reuse_problems(obs, full + [full[0]], S)[0]
+    assert "not in the index" in reuse_problems(obs[:2], full[:4] + [dict(full[0], step="9")], S)[0]
+    assert reuse_problems(obs[:2], full, S) == []                      # rows of an arm that is not reused do not count
+    assert "structures" in reuse_problems(obs, full + [dict(full[0], structure="Lens")], S)[0]
+    assert "twice" in reuse_problems(obs + obs[:1], full, S)[0]
+    ents = [{"arm": a, "case": c, "step": s} for a in ("B", "N") for c in ("a", "b") for s in (3, 6, 9)]
+    got = pick_recomputed(ents)
+    assert [(e["arm"], e["case"], e["step"]) for e in got] == [
+        ("B", "a", 3), ("B", "a", 9), ("B", "b", 9), ("N", "a", 3), ("N", "a", 9), ("N", "b", 9)], got
+    assert len(pick_recomputed(ents[:2])) == 2 and len(pick_recomputed(ents[:1])) == 1
+    now = [{"arm": "B", "case": "a", "step": 3, "mode": "thick", "structure": "Globe", "dice": 0.5, "assd": float("nan")}]
+    assert value_differences(now, full, ["dice", "assd"]) == []        # an empty cell of the file is NaN
+    assert len(value_differences([dict(now[0], dice=0.5 + 2e-9)], full, ["dice", "assd"])) == 1
+    assert value_differences([dict(now[0], dice=0.5 + 5e-10)], full, ["dice", "assd"]) == []
+    assert len(value_differences([dict(now[0], assd=1.0)], full, ["dice", "assd"])) == 1
+    assert "not in the file" in value_differences([dict(now[0], step=7)], full, ["dice"])[0]
+    print("  ok    assemble: a missing or doubled (arm, case, step, structure) row, an observation the index "
+          "lacks or another structure stops the reuse; three observations per reused arm (first, middle, last) are "
+          "computed again; a value further than 1e-9 from the file is reported (an empty cell equals NaN)")
     print("REGENERATED INDEX SELF-TEST PASSED")
     return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", nargs="?", choices=("build", "check"))
+    ap.add_argument("what", nargs="?", choices=("build", "assemble", "check"))
     ap.add_argument("--fold", default="0")
     ap.add_argument("--selection", choices=ss.SELECTIONS)
     ap.add_argument("--with-single-stage", action="store_true")
@@ -339,8 +541,8 @@ def main() -> int:
     if args.self_test:
         return _selftest()
     if not args.what or not args.selection:
-        ap.error("say build|check with --selection")
-    return {"build": run_build, "check": run_check}[args.what](args)
+        ap.error("say build|assemble|check with --selection")
+    return {"build": run_build, "assemble": run_assemble, "check": run_check}[args.what](args)
 
 
 if __name__ == "__main__":

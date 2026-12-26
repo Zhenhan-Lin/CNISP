@@ -763,7 +763,7 @@ Look at: `25 subjects, one scan each`; the pair counts; the `primary endpoint` l
 ```bash
 bash /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/run_build_regenerated_table.sh 0 all with_single_stage
 ```
-Look at: as above, with a line for 'Single-stage'.
+Look at: as above, with a line for 'Single-stage'. With `with_single_stage` only the 'Single-stage' rows are computed: the rows of the other arms are copied from `metrics_long_regenerated_fold0_<selection>.csv` (the table without D1, which must exist; its path and sha256 are in the new record). `[table] reused: ... rows of ... observations`; `rows computed again equal the file within 1e-09` (three observations per copied arm); `rows copied + ... rows of arm 'Single-stage'`. A STOP names a missing or doubled row, other prediction files behind the old table, or a value that differs.
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/simulation/evaluation/single_stage_summary.py --fold 0 --selection all
@@ -1208,3 +1208,14 @@ Look at: the line `[selection] ... pairs_all.csv (199 rows, sha256 ...) is what 
 cat /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/selection_rules.txt
 ```
 Look at: the code commit, the three sha256 values, the atlas statement and the rules.
+
+## 13. Where control C's prior sits along the slice axis (read only, no GPU)
+
+`nnunet-c/diagnostics/cnisp_prior_offset.py` reads the stored test inputs of B and C
+and the CNISP masks of the paper's index, and prints. It writes nothing. Run it
+before section 14 (E1b).
+
+```bash
+python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/cnisp_prior_offset.py
+```
+Look at: the table `Per case and step` (native slice spacing, iso spacing, `(native - iso) / 2`, `(a) - (b)`, `(a) - (c)`), the lines `skipped`, the table `Mean by native slice spacing` (is `mean (a)-(b)` near `(native - iso) / 2` or near 0), and the slice spacing of the stage-2 training scans (min, median, max). Paste all of it.
