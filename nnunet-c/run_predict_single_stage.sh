@@ -32,12 +32,20 @@
 # Usage (GPU box; choose the GPU after nvidia-smi):
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh 0 subset
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh 0 all
+#
+# Task D2: a third argument names one of D2's trainers (lib/single_stage.py S_VARIANTS):
+#   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh 0 all <trainer>
+# Its folders carry that trainer's tag (PHOTON_CT_CORR_S_single_<scratch|scratch1000>), its output
+# folder must be new or empty, and after predicting it is counted how many of its files are on the
+# grid of D1's prediction of the same case and step.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-USAGE="usage: CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh <fold> <subset|all>"
+USAGE="usage: CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_predict_single_stage.sh <fold> <subset|all> [trainer of D2]"
 FOLD="${1:?$USAGE}"
 SELECTION="${2:?$USAGE}"
+TRAINER="${3:-}"
+SUFFIX="${TRAINER#nnUNetTrainer_OrbitalSingleStage}"      # Scratch | Scratch1000 -> the tag below
 
 : "${CUDA_VISIBLE_DEVICES:?choose a GPU after nvidia-smi:  CUDA_VISIBLE_DEVICES=<id> bash nnunet-c/run_predict_single_stage.sh $FOLD $SELECTION}"
 : "${nnUNet_raw:?export nnUNet_raw (RUNBOOK.md section 0)}"
@@ -49,11 +57,15 @@ stop() { echo "" >&2; echo "STOP: $*" >&2; exit 2; }
 
 # Gates: inventory training gate and its files unchanged, environment check,
 # installed modules are the repository's (recorded), derived plan intact.
-RUN_RECORD="$HERE/predictions/PHOTON_CT_CORR_S_single/fold_$FOLD/provenance_$SELECTION.json"
+RUN_RECORD="$HERE/predictions/PHOTON_CT_CORR_S_single${SUFFIX:+_${SUFFIX,,}}/fold_$FOLD/provenance_$SELECTION.json"
+if [[ -n "$TRAINER" && -n "$(ls -A "$(dirname "$RUN_RECORD")" 2>/dev/null)" ]]; then
+    stop "$(dirname "$RUN_RECORD") is not empty. For a trainer of D2 the output folder must be
+      new or empty (--continue_prediction would keep its older files); move it away yourself."
+fi
 [[ -e "$RUN_RECORD" ]] && stop "$RUN_RECORD exists: '$SELECTION' was predicted before (or stopped half-way).
       Nothing is overwritten; move that file away yourself to run this selection again."
 S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --require env --require modules --require plan \
-            --fold "$FOLD" --selection "$SELECTION" --record "$RUN_RECORD" \
+            --fold "$FOLD" --selection "$SELECTION" --record "$RUN_RECORD" ${TRAINER:+--trainer "$TRAINER"} \
             --what "test predictions of the single-stage control, fold $FOLD, $SELECTION, checkpoint_final.pth")" || exit 1
 eval "$S_ENV"
 [[ "$S_RUN_RECORD" == "$RUN_RECORD" ]] || stop "the run record is not where lib/single_stage.py names it"
@@ -78,7 +90,7 @@ echo "[predict-S] run record (modules, versions): $RUN_RECORD"
 echo "================================================================"
 
 # Input folder: links to B's stored imagesTs files + B's map restricted to the pairs.
-python3 "$HERE/scripts/select_single_stage_cases.py" --selection "$SELECTION"
+python3 "$HERE/scripts/select_single_stage_cases.py" --selection "$SELECTION" ${TRAINER:+--trainer "$TRAINER"}
 
 # Provenance of the prediction folder (checkpoint sha256, trainer, plan, fold).
 PROV=(--pred-dir "$S_PRED_DIR" --checkpoint "$CKPT_PATH" --trainer "$S_TRAINER"
@@ -107,9 +119,9 @@ nnUNetv2_predict \
     -p "$S_PLAN_NAME" -f "$FOLD" -chk "$S_CHK" --continue_prediction
 
 python3 "$HERE/scripts/select_single_stage_cases.py" --selection "$SELECTION" \
-    --count-predictions "$S_PRED_DIR"
+    --count-predictions "$S_PRED_DIR" ${TRAINER:+--trainer "$TRAINER"}
 
 echo "[predict-S] done: $S_PRED_DIR"
 echo "[predict-S] next: the alignment check, before any metric is read (it waits for B's new"
 echo "            predictions of '$SELECTION': bash nnunet-c/run_regenerate_stage2.sh B $FOLD $SELECTION):"
-echo "            python3 nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold $FOLD --selection $SELECTION"
+echo "            python3 nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold $FOLD --selection $SELECTION${TRAINER:+ --trainer $TRAINER}"

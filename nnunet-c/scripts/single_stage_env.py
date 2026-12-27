@@ -222,6 +222,7 @@ def build_lines(inv: Dict, env: Dict[str, str]) -> Dict[str, object]:
         # names
         "B_PLAN_NAME": ss.B_PLAN_NAME, "S_PLAN_NAME": ss.S_PLAN_NAME,
         "S_TRAINER": ss.S_TRAINER, "S_TAG": ss.S_TAG, "S_ARM": ss.S_ARM,
+        "D1_TRAINER": Path(ss.S_TRAINER_FILE).stem,     # the class D1's trainer file is named after
         # B's run, as recorded
         "B_FOLD": b["fold"],
         "B_MODEL_DIR": b["model_dir"], "B_FOLD_DIR": b["fold_dir"],
@@ -405,10 +406,13 @@ def main() -> int:
     ap.add_argument("--record", default=None,
                     help="with --require modules: new JSON file for the module SHA-256, host, GPU and versions")
     ap.add_argument("--what", default=None, help="with --record: what is about to run")
+    ap.add_argument("--trainer", default=None,
+                    help="Task D2: one of lib.single_stage.S_VARIANTS instead of D1's trainer (default)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return _selftest()
+    ss.use_trainer(args.trainer)
     return run(args)
 
 

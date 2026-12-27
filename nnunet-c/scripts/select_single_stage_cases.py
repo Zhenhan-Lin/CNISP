@@ -107,9 +107,10 @@ def build(target_dir: Path, b_images_ts: Path, b_map: Dict, selected: Sequence[D
     return "created"
 
 
-def count_predictions(map_path: Path, pred_dir: Path) -> int:
+def count_predictions(map_path: Path, pred_dir: Path, d1_dir=None) -> int:
     """How many of the map's prediction files exist in ``pred_dir``. Exit 0 only
-    when every one does."""
+    when every one does. ``d1_dir`` (Task D2): also how many of them are on the grid
+    of D1's prediction of the same case and step, which must be all."""
     cases = ss.load_json(map_path)["cases"]
     missing = sorted(c for c, e in cases.items() if not (Path(pred_dir) / e["pred_file"]).is_file())
     print(f"[select] {len(cases) - len(missing)} of {len(cases)} predictions present in {pred_dir}")
@@ -117,13 +118,25 @@ def count_predictions(map_path: Path, pred_dir: Path) -> int:
         print(f"[select]   missing: {c}")
     if len(missing) > 10:
         print(f"[select]   ... and {len(missing) - 10} more")
-    return 0 if not missing else 3
+    if d1_dir is None:
+        return 0 if not missing else 3
+    import nibabel as nib
+    import numpy as np
+    same = 0
+    for e in cases.values():
+        new, d1 = Path(pred_dir) / e["pred_file"], Path(d1_dir) / e["pred_file"]
+        if new.is_file() and d1.is_file():
+            new, d1 = nib.load(str(new)), nib.load(str(d1))
+            same += int(new.shape == d1.shape and np.array_equal(new.affine, d1.affine))
+    print(f"[select] {same} of {len(cases)} are on the grid of D1's prediction of the same case and step "
+          f"(shape and affine equal): {d1_dir}")
+    return 0 if not missing and same == len(cases) else 3
 
 
 def run(args) -> int:
     if args.count_predictions:
         return count_predictions(ss.s_test_input_dir(args.selection) / "test_cases_map.json",
-                                 Path(args.count_predictions))
+                                 Path(args.count_predictions), args.d1_dir)
     inv = ss.load_inventory(args.inventory)
     ss.check_pins(inv, whats=("b_test_map", "paper_mask_index"))
     selected = select_pairs(inv["paper"]["pairs"], args.selection)
@@ -229,12 +242,18 @@ def main() -> int:
     ap.add_argument("--count-predictions", default=None, metavar="PRED_DIR",
                     help="only count how many predictions of the selection exist in PRED_DIR "
                          "(exit 0 when all do, 3 otherwise)")
+    ap.add_argument("--trainer", default=None,
+                    help="Task D2: one of lib.single_stage.S_VARIANTS instead of D1's trainer (default)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return _selftest()
     if not args.selection:
         ap.error("--selection subset|all is required")
+    d1_root = ss.s_prediction_root()           # D1's, before a trainer of D2 is named
+    ss.use_trainer(args.trainer)
+    args.d1_dir = (d1_root / Path(args.count_predictions).name
+                   if args.count_predictions and ss.s_prediction_root() != d1_root else None)
     return run(args)
 
 

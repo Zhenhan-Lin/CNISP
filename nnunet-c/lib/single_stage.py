@@ -40,6 +40,29 @@ S_TAG = "PHOTON_CT_CORR_S_single"              # nnunet-c/{test_input,prediction
 S_CONTROL = "S"                                # eval_S_fold<fold>.csv, map["control"]
 S_ARM = "Single-stage"                         # arm label in the D1 metrics CSV
 
+# Task D2: D1's network trained from nnU-Net's own random initialisation. Trainer class (in D1's
+# trainer file) -> arm label, tag of its folders under nnunet-c/{test_input,predictions}, suffix
+# of its table (lib.stage2_regen.table_names), suffix of the table its other rows are copied from.
+S_TABLE, S_BASE_TABLE = "_with_single_stage", ""        # D1's: its other rows come from the table without it
+S_VARIANTS = {
+    "nnUNetTrainer_OrbitalSingleStageScratch":
+        ("Single-stage scratch", S_TAG + "_scratch", S_TABLE + "_scratch", S_TABLE),
+    "nnUNetTrainer_OrbitalSingleStageScratch1000":
+        ("Single-stage scratch 1000", S_TAG + "_scratch1000", S_TABLE + "_scratch1000", S_TABLE + "_scratch"),
+}
+S_ARMS = (S_ARM,) + tuple(v[0] for v in S_VARIANTS.values())     # every single-stage arm label
+
+
+def use_trainer(name) -> None:
+    """Point S_TRAINER, S_ARM, S_TAG and the table suffixes at one of D2's trainers; every path
+    this module names follows. None or D1's own trainer changes nothing."""
+    global S_TRAINER, S_ARM, S_TAG, S_TABLE, S_BASE_TABLE
+    if name in (None, "", S_TRAINER):
+        return
+    if name not in S_VARIANTS:
+        raise Stop(f"the trainer must be {S_TRAINER} or one of {sorted(S_VARIANTS)}, not {name!r}")
+    S_TRAINER, (S_ARM, S_TAG, S_TABLE, S_BASE_TABLE) = name, S_VARIANTS[name]
+
 # The four runtime modules run_train.sh step (6b) installs into nnunetv2.
 RUNTIME_MODULES = (
     "nnUNetTrainer_corrector.py",

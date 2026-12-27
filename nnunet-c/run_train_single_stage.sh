@@ -31,6 +31,13 @@
 # Usage (GPU box, repo root, environment activated, RUNBOOK section-0 exports):
 #   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_train_single_stage.sh <fold>
 #   RESUME=1 CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_train_single_stage.sh <fold>   # after an interruption
+#
+# Task D2 (the same network from nnU-Net's own random initialisation):
+#   --scratch <trainer>   train that class (lib/single_stage.py S_VARIANTS; it lives in D1's
+#                         trainer file) and leave out -pretrained_weights. Everything else is
+#                         passed as for D1. The class name gives its own results folder.
+#   --dry-run             print the training command (D1's, then this call's) and start nothing
+#   CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_train_single_stage.sh <fold> --scratch <trainer> [--dry-run]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -41,6 +48,16 @@ FOLD="${1:?usage: CUDA_VISIBLE_DEVICES=<gpu> bash nnunet-c/run_train_single_stag
 : "${nnUNet_results:?export nnUNet_results (RUNBOOK section 0)}"
 # torch.compile off, as run_train.sh has it for B
 export nnUNet_compile=f
+SCRATCH=""
+DRY_RUN=0
+shift
+while (( $# )); do
+    case "$1" in
+        --scratch) SCRATCH="${2:?--scratch needs a trainer class}"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
 
 # Gates (each one stops the launcher): inventory training gate PASS and its files
 # unchanged; environment check passed; installed modules are the repository's;
@@ -50,9 +67,11 @@ export nnUNet_compile=f
 # knobs, which have no effect without prior channels) with B's recorded values.
 # A fold other than the one B was trained on is refused there too (same fold, same split).
 RUN_RECORD="$HERE/staging/_single_stage/runs/train_fold${FOLD}_$(date +%Y%m%d_%H%M%S).json"
-S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --fold "$FOLD" \
+RECORD=(--record "$RUN_RECORD" --what "training of the single-stage control, fold $FOLD, RESUME=${RESUME:-0}${SCRATCH:+, $SCRATCH}")
+if [[ "$DRY_RUN" == 1 ]]; then RECORD=(); RUN_RECORD="none (dry run)"; fi
+S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --fold "$FOLD" ${SCRATCH:+--trainer "$SCRATCH"} \
     --require env --require modules --require plan --require smoke --export-training-env \
-    --record "$RUN_RECORD" --what "training of the single-stage control, fold $FOLD, RESUME=${RESUME:-0}")" || exit 1
+    ${RECORD[@]+"${RECORD[@]}"})" || exit 1
 eval "$S_ENV"
 
 FOLD_DIR="$S_MODEL_DIR/fold_$FOLD"
@@ -65,6 +84,16 @@ echo "[train-S] run record (modules, versions): $RUN_RECORD"
 echo "[train-S] B's recorded settings, exported:"
 env | grep '^CORRECTOR_' | sort | sed 's/^/[train-S]   /'
 echo "================================================================"
+
+# The training command of a fresh start. --scratch leaves out -pretrained_weights.
+CMD=(nnUNetv2_train "$CTRL_DATASET_ID" "$CONFIGURATION" "$FOLD" -p "$S_PLAN_NAME" -tr "$S_TRAINER")
+[[ -n "$SCRATCH" ]] || CMD+=(-pretrained_weights "$REF_CKPT")
+if [[ "$DRY_RUN" == 1 ]]; then
+    echo "[train-S] dry run, nothing is started. D1's training command, then the command of this call:"
+    echo "nnUNetv2_train $CTRL_DATASET_ID $CONFIGURATION $FOLD -p $S_PLAN_NAME -tr $D1_TRAINER -pretrained_weights $REF_CKPT"
+    echo "${CMD[*]}"
+    exit 0
+fi
 
 if [[ "${RESUME:-0}" == "1" ]]; then
     # nnUNetv2_train --c takes checkpoint_final, else checkpoint_latest, else
@@ -89,10 +118,8 @@ else
         echo "          An interrupted run is continued with RESUME=1; a run to discard is moved away by you." >&2
         exit 2
     fi
-    echo "[train-S] nnUNetv2_train $CTRL_DATASET_ID $CONFIGURATION $FOLD -p $S_PLAN_NAME -tr $S_TRAINER \\"
-    echo "              -pretrained_weights $REF_CKPT"
-    nnUNetv2_train "$CTRL_DATASET_ID" "$CONFIGURATION" "$FOLD" \
-        -p "$S_PLAN_NAME" -tr "$S_TRAINER" -pretrained_weights "$REF_CKPT"
+    echo "[train-S] ${CMD[*]}"
+    "${CMD[@]}"
 fi
 
 echo "[train-S] done: $FOLD_DIR"

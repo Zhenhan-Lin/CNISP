@@ -188,22 +188,25 @@ def assert_one_scan_each(cases: Sequence[str], expect: Optional[int]) -> str:
     return f"{len(by)} subjects, one scan each ({how})"
 
 
-def load_tables(table_csv, mode: Optional[str]):
-    """-> (long table of the three arms, arm names, mode). Checks what must hold."""
+def load_tables(table_csv, mode: Optional[str], against: Optional[str] = None, single: Optional[str] = None):
+    """-> (long table of the three arms, arm names, mode). Checks what must hold.
+    ``against`` / ``single`` (Task D2): other arms of the table in the places of
+    "Cascade UNet" (the first arm of every difference) and of "Single-stage"."""
     import pandas as pd
     arms = ss.paper_arms()
-    first, cascade = arms["ARM_NNUNET"], arms["ARM_CASCADE"]
+    first, cascade = arms["ARM_NNUNET"], against or arms["ARM_CASCADE"]
+    named, single = bool(against or single), single or ss.S_ARM
     table = pd.read_csv(str(table_csv), dtype={"case": str})
     missing = [c for c in COLUMNS if c not in table.columns]
     if missing:
         raise ss.Stop(f"{table_csv} has no column(s) {missing}")
     have = set(table["arm"].astype(str).unique())
-    for a in (first, cascade, ss.S_ARM):
+    for a in (first, cascade, single):
         if a not in have:
             raise ss.Stop(f"{table_csv} has no arm {a!r} (it has {sorted(have)}). Part H reads the new "
-                          f"table that holds the regenerated {cascade!r} and {ss.S_ARM!r}, not the "
+                          f"table that holds the regenerated {cascade!r} and {single!r}, not the "
                           f"paper's metrics_long.csv.")
-    df = table[table["arm"].isin([first, cascade, ss.S_ARM])].reset_index(drop=True)
+    df = table[table["arm"].isin([first, cascade, single])].reset_index(drop=True)
     df = df.assign(case=df["case"].astype(str), step=df["step"].astype(int), arm=df["arm"].astype(str))
     modes = sorted(df["mode"].astype(str).unique())
     if mode is None:
@@ -213,7 +216,7 @@ def load_tables(table_csv, mode: Optional[str]):
     df = df[df["mode"].astype(str) == mode].reset_index(drop=True)
     if df.duplicated(["case", "arm", "step", "structure"]).any():
         raise ss.Stop("a (case, arm, step, structure) row appears twice")
-    return df, {"first": first, "cascade": cascade, "single": ss.S_ARM}, mode
+    return df, {"first": first, "cascade": cascade, "single": single, "named": named}, mode
 
 
 def structures_of(df) -> List[str]:
@@ -311,7 +314,10 @@ def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int],
     subj_b_above = {c for (c, _), v in b_sp.items() if v > ENDPOINT_MM}
 
     out("=" * 100)
-    out(f"Two-stage ({B!r}) against the single-stage control ({S!r}); both with the weights at the end of training")
+    if arm.get("named"):       # Task D2: arms named on the command line
+        out(f"{B!r} (first arm) against {S!r} (second arm); both with the weights at the end of training")
+    else:
+        out(f"Two-stage ({B!r}) against the single-stage control ({S!r}); both with the weights at the end of training")
     out(f"  unit: the test subject (= case): {unit}")
     out(f"  observation: one (case, step), mode {mode!r}; macro Dice: unweighted mean of {', '.join(structures)}")
     out(f"  slice spacing: eff_res rounded to {ss.SLICE_SPACING_DECIMALS} decimals")
@@ -357,7 +363,9 @@ def report(df, arm: Dict[str, str], mode: str, expect_subjects: Optional[int],
     else:
         v = verdict(st["mean"], st["ci_lo"], st["ci_hi"])
         result["verdict"] = v
-        out(f"H3  VERDICT (margin {MARGIN:g}): {v}")
+        out(f"H3  VERDICT (margin {MARGIN:g}): {v}"
+            + (f"   (here TWO-STAGE stands for the first arm {B!r}, SINGLE-STAGE for the second {S!r})"
+               if arm.get("named") else ""))
         out(f"    mean {st['mean']:+.4f}, 95% interval [{st['ci_lo']:+.4f}, {st['ci_hi']:+.4f}], "
             f"all {len(pairs[B])} pairs of both arms present")
         out("    one training run per arm; run-to-run variation is not measured")
@@ -494,7 +502,7 @@ def resolve_run(args) -> None:
 
 
 def run(args) -> int:
-    df, arm, mode = load_tables(args.table, args.mode)
+    df, arm, mode = load_tables(args.table, args.mode, args.against, args.arm)
     print(f"table: {args.table}")
     report(df, arm, mode, args.expect_subjects, args.expect_pairs)
     return 0
@@ -733,6 +741,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fold", default=None, help="with --selection: the new table of that selection")
     ap.add_argument("--selection", default=None, choices=ss.SELECTIONS)
     ap.add_argument("--table", help="the new csv holding 'nnUNet', the regenerated 'Cascade UNet' and 'Single-stage'")
+    ap.add_argument("--arm", default=None,
+                    help="Task D2: the arm in the place of 'Single-stage' (default), e.g. 'Single-stage scratch'")
+    ap.add_argument("--against", default=None,
+                    help="Task D2: the arm in the place of 'Cascade UNet' (default), the first arm of every "
+                         "difference, e.g. 'Single-stage'")
     ap.add_argument("--mode", default=None, help="sweep mode (default: the only one in the table)")
     ap.add_argument("--expect-subjects", type=int, default=EXPECT_SUBJECTS,
                     help=f"number of test subjects that is asserted (default {EXPECT_SUBJECTS})")

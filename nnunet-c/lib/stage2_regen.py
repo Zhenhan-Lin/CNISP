@@ -126,7 +126,10 @@ def table_names(paper_metrics_csv, fold, selection: str, with_single_stage: bool
     if selection not in ss.SELECTIONS:
         raise ss.Stop(f"selection must be one of {ss.SELECTIONS}, not {selection!r}")
     beside = Path(paper_metrics_csv).parent
-    tag = f"fold{fold}_{selection}" + ("_with_single_stage" if with_single_stage else "")
+    # True: the table of the single-stage trainer in use (D1's unless ss.use_trainer named another);
+    # a string: the table with that suffix (Task D2: the one whose rows are copied)
+    tag = f"fold{fold}_{selection}" + (with_single_stage if isinstance(with_single_stage, str)
+                                       else ss.S_TABLE if with_single_stage else "")
     return {"index": beside / f"mask_index_regenerated_{tag}.json",
             "csv": beside / f"metrics_long_regenerated_{tag}.csv",
             "record": beside / f"metrics_long_regenerated_{tag}.provenance.json",

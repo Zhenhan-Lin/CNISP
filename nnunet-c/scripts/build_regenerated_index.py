@@ -288,6 +288,10 @@ def run_build(args) -> int:
     derived = derive_index(paper_index, keys if args.selection != "all" else None, redirect, single)
     check_derivation(paper_index, derived, list(redirect), ss.S_ARM if single else None,
                      single[0] if single else None)
+    if single and ss.S_BASE_TABLE:
+        # Task D2: the single-stage arms the copied table already holds, as its index has them
+        have = {e["arm"] for e in derived}
+        derived += [e for e in ss.load_json(reuse_source(args)["index"]) if e["arm"] not in have]
     gone = [e["pred_path"] for e in derived if e["arm"] in list(redirect) + [ss.S_ARM]
             and not Path(e["pred_path"]).is_file()]
     if gone:
@@ -315,14 +319,15 @@ def run_build(args) -> int:
 
 def reuse_source(args) -> Dict:
     """The table whose rows `assemble` copies: the one of the same fold and
-    selection without the single stage. It must exist, with its index and record,
-    and must have been built from the regenerated predictions that are there now."""
-    src = rg.table_names(args.metrics_csv, args.fold, args.selection, False)
+    selection without the single stage (Task D2: the one ss.S_BASE_TABLE names, which
+    holds D1). It must exist, with its index and record, and must have been built
+    from the regenerated predictions that are there now."""
+    src = rg.table_names(args.metrics_csv, args.fold, args.selection, ss.S_BASE_TABLE)
     missing = [str(src[k]) for k in ("csv", "index", "record") if not src[k].is_file()]
     if missing:
-        raise ss.Stop("the table without the single stage is not there:\n      " + "\n      ".join(missing)
+        raise ss.Stop("the table the other rows are copied from is not there:\n      " + "\n      ".join(missing)
                       + f"\n      Build it first: bash nnunet-c/run_build_regenerated_table.sh {args.fold} "
-                        f"{args.selection}")
+                        f"{args.selection}" + (" with_single_stage" if ss.S_BASE_TABLE else ""))
     return {"csv": str(src["csv"]), "sha256": ss.sha256_file(src["csv"]),
             "index": str(src["index"]), "index_sha256": ss.sha256_file(src["index"]),
             "record": str(src["record"]), "record_sha256": ss.sha256_file(src["record"])}
@@ -394,6 +399,8 @@ def run_assemble(args) -> int:
     bad = reuse_problems([obs_key(e) for e in single], new.astype({"case": str}).to_dict("records"), structures)
     if bad:
         raise ss.Stop(f"the rows of arm {ss.S_ARM!r} are not complete: {bad[:5]}")
+    print(f"[table] arm {ss.S_ARM!r}: {len(new)} rows = {len(single)} observations x {len(structures)} "
+          f"structures; empty values in them: {int(new.isna().to_numpy().sum())}")
     buf = io.StringIO()
     new.to_csv(buf, index=False, header=False)
     with open(t["csv"], "x", newline="") as f:
@@ -412,7 +419,7 @@ def run_check(args) -> int:
         raise ss.Stop(f"no {t['csv']} yet")
     new, paper = pd.read_csv(t["csv"], dtype={"case": str}), pd.read_csv(args.metrics_csv, dtype={"case": str})
     rec = ss.load_json(t["record"])
-    changed = set(rec["redirected_arms"]) | ({ss.S_ARM} if rec["with_single_stage"] else set())
+    changed = set(rec["redirected_arms"]) | (set(ss.S_ARMS) if rec["with_single_stage"] else set())
     unchanged = sorted(set(new["arm"].astype(str)) - changed)
     metrics = [c for c in ("dice", "vol_pred", "vol_gt", "assd", "hd95", "signed_pct") if c in new.columns]
     n, diffs = compare_unchanged(new.to_dict("records"), paper.to_dict("records"), unchanged, metrics)
@@ -533,6 +540,9 @@ def main() -> int:
     ap.add_argument("--fold", default="0")
     ap.add_argument("--selection", choices=ss.SELECTIONS)
     ap.add_argument("--with-single-stage", action="store_true")
+    ap.add_argument("--trainer", default=None,
+                    help="Task D2, with --with-single-stage: one of lib.single_stage.S_VARIANTS; its arm is "
+                         "added to the table that holds D1, under a new name")
     ap.add_argument("--config", default=None)
     ap.add_argument("--mask-index", default=str(ss.PAPER_MASK_INDEX))
     ap.add_argument("--metrics-csv", default=str(ss.PAPER_METRICS_CSV))
@@ -542,6 +552,7 @@ def main() -> int:
         return _selftest()
     if not args.what or not args.selection:
         ap.error("say build|assemble|check with --selection")
+    ss.use_trainer(args.trainer)
     return {"build": run_build, "assemble": run_assemble, "check": run_check}[args.what](args)
 
 

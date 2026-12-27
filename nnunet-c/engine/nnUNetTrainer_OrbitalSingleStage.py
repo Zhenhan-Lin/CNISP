@@ -32,6 +32,8 @@ nnUNetTrainer_OrbitalSingleStage`` can discover it.
 
 from __future__ import annotations
 
+import os
+
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer_OrbitalCascade import (
     nnUNetTrainer_OrbitalCascade,
@@ -64,3 +66,19 @@ class nnUNetTrainer_OrbitalSingleStage(nnUNetTrainer_OrbitalCascade):
             do_dummy_2d_data_aug, use_mask_for_norm, False, foreground_labels,
             regions, ignore_label,
         )
+
+
+class nnUNetTrainer_OrbitalSingleStageScratch(nnUNetTrainer_OrbitalSingleStage):
+    """Task D2: D1 from nnU-Net's own random initialisation (run_train_single_stage.sh --scratch
+    passes no -pretrained_weights). Nothing is overridden; the class name gives its own results
+    folder."""
+
+
+class nnUNetTrainer_OrbitalSingleStageScratch1000(nnUNetTrainer_OrbitalSingleStage):
+    """Task D2: the same with num_epochs = 1000. nnUNetTrainer_corrector.initialize() takes
+    num_epochs from CORRECTOR_EPOCHS (a class attribute would be overwritten there), so that is
+    what is set, and nothing else."""
+
+    def initialize(self):
+        os.environ["CORRECTOR_EPOCHS"] = "1000"
+        super().initialize()

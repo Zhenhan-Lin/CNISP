@@ -293,12 +293,15 @@ def main() -> int:
                     help="write nothing; exit 0 only when the PASS record matches the predictions")
     ap.add_argument("--config", default=None, help="corrector.yaml (default: the repo's)")
     ap.add_argument("--mask-index", default=str(ss.PAPER_MASK_INDEX))
+    ap.add_argument("--trainer", default=None,
+                    help="Task D2, with --arm S: one of lib.single_stage.S_VARIANTS instead of D1's trainer")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return _selftest()
     if not args.arm or not args.selection:
         ap.error("--arm and --selection are required")
+    ss.use_trainer(args.trainer)
     return run(args)
 
 

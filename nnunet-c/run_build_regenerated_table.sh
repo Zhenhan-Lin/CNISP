@@ -25,17 +25,22 @@
 #   metrics_long_regenerated_fold<f>_<selection>[_with_single_stage].csv
 #   metrics_long_regenerated_fold<f>_<selection>[_with_single_stage].provenance.json
 # An existing one stops the launcher.
+#
+# Task D2: a fourth argument names one of D2's trainers (lib/single_stage.py S_VARIANTS):
+#   bash nnunet-c/run_build_regenerated_table.sh <fold> <subset|all> with_single_stage <trainer>
+# The new files end in _with_single_stage_<scratch|scratch1000>: the rows of that arm are computed
+# and added to the rows of the table that holds D1 (..._with_single_stage.csv), which are copied.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
-USAGE="usage: bash nnunet-c/run_build_regenerated_table.sh <fold> <subset|all> [with_single_stage]"
+USAGE="usage: bash nnunet-c/run_build_regenerated_table.sh <fold> <subset|all> [with_single_stage [trainer of D2]]"
 FOLD="${1:?$USAGE}"
 SELECTION="${2:?$USAGE}"
 WITH=()
 case "${3:-}" in
     "") ;;
-    with_single_stage) WITH=(--with-single-stage) ;;
+    with_single_stage) WITH=(--with-single-stage ${4:+--trainer "$4"}) ;;
     *) echo "$USAGE" >&2; exit 2 ;;
 esac
 : "${nnUNet_results:?export nnUNet_results (RUNBOOK.md section 0)}"
