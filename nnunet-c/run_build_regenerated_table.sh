@@ -28,6 +28,7 @@
 #
 # Task D2: a fourth argument names one of D2's trainers (lib/single_stage.py S_VARIANTS):
 #   bash nnunet-c/run_build_regenerated_table.sh <fold> <subset|all> with_single_stage <trainer>
+# That arm is read when all its predictions are on the grid of D1's (no alignment record).
 # The new files end in _with_single_stage_<scratch|scratch1000>: the rows of that arm are computed
 # and added to the rows of the table that holds D1 (..._with_single_stage.csv), which are copied.
 set -euo pipefail

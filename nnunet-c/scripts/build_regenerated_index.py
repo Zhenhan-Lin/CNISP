@@ -23,7 +23,10 @@ It refuses
     the table's, with a prediction older than its checkpoint, or whose
     checkpoint_best.pth is no longer the file the predictions were made with;
   * an arm (B, C, Single-stage) without a PASS record of the alignment check for
-    exactly the prediction files that are there now.
+    exactly the prediction files that are there now. An arm of Task D2 (--trainer)
+    is not asked for that record (decision of 2026-12-30): in its place every one
+    of its predictions must be on the grid of D1's prediction of the same case and
+    step (shape and affine equal), counted as the prediction launcher counts it.
 
     build     derive and write the index and its record (commit, provenance files)
     assemble  (--with-single-stage only) write the new CSV without computing the
@@ -244,19 +247,29 @@ def gate_arm(control: str, env: Dict[str, str], fold, selection: str, cids: Sequ
             "alignment": str(rec_p), "checkpoint_sha256": ss.load_json(prov_p)["checkpoint"]["sha256"]}
 
 
-def gate_single(fold, selection: str, cids: Sequence[str]) -> Dict:
+def gate_single(fold, selection: str, cids: Sequence[str], d1_root=None) -> Dict:
     import check_stage2_alignment as csa
     names = ss.run_names(fold, selection)
     pred, rec_p = Path(names["S_PRED_DIR"]), Path(names["S_ALIGNMENT_JSON"])
     run_rec, prov = Path(names["S_RUN_RECORD"]), pred / "prediction_provenance.json"
     bad = [f"no {p}" for p in (run_rec, prov) if not p.is_file()]
-    sha = {c: (ss.sha256_file(pred / f"{c}.nii.gz") if (pred / f"{c}.nii.gz").is_file() else None) for c in cids}
-    bad += csa.verify_record(ss.load_json(rec_p) if rec_p.is_file() else None, rec_p, sha)
+    key, how = "alignment", "alignment PASS"
+    if ss.S_BASE_TABLE:
+        # Task D2 (decision of 2026-12-30): no alignment record is asked of an arm of D2. Every one
+        # of its predictions must be on the grid of D1's prediction of the same case and step, by
+        # the count of the prediction launcher (one copy of the rule); rec_p is D1's folder here.
+        import select_single_stage_cases as sel
+        key, how, rec_p = "grid_of", "on the grid of D1's predictions", Path(d1_root) / pred.name
+        if sel.count_predictions(Path(names["S_MAP"]), pred, rec_p):
+            bad.append(f"not every prediction is there and on the grid of D1's prediction in {rec_p}")
+    else:
+        sha = {c: (ss.sha256_file(pred / f"{c}.nii.gz") if (pred / f"{c}.nii.gz").is_file() else None) for c in cids}
+        bad += csa.verify_record(ss.load_json(rec_p) if rec_p.is_file() else None, rec_p, sha)
     if bad:
         raise ss.Stop(f"arm {ss.S_ARM!r} ({pred}) is not read:\n" + "\n".join(f"      - {b}" for b in bad))
-    print(f"[table] {ss.S_ARM!r}: {len(cids)} pairs, alignment PASS: {pred}")
+    print(f"[table] {ss.S_ARM!r}: {len(cids)} pairs, {how}: {pred}")
     return {"file": str(run_rec), "sha256": ss.sha256_file(run_rec), "pred_dir": str(pred),
-            "alignment": str(rec_p), "prediction_provenance": str(prov)}
+            key: str(rec_p), "prediction_provenance": str(prov)}
 
 
 def run_build(args) -> int:
@@ -283,7 +296,7 @@ def run_build(args) -> int:
             b_cids = [p["case_id"] for p in pairs]
     single = None
     if args.with_single_stage:
-        prov[ss.S_ARM] = gate_single(args.fold, args.selection, b_cids)
+        prov[ss.S_ARM] = gate_single(args.fold, args.selection, b_cids, args.d1_root)
         single = (rg.arm_of(ss.B_CONTROL), ss.S_ARM, Path(ss.run_names(args.fold, args.selection)["S_PRED_DIR"]))
     derived = derive_index(paper_index, keys if args.selection != "all" else None, redirect, single)
     check_derivation(paper_index, derived, list(redirect), ss.S_ARM if single else None,
@@ -552,6 +565,7 @@ def main() -> int:
         return _selftest()
     if not args.what or not args.selection:
         ap.error("say build|assemble|check with --selection")
+    args.d1_root = ss.s_prediction_root()      # D1's, before a trainer of D2 is named
     ss.use_trainer(args.trainer)
     return {"build": run_build, "assemble": run_assemble, "check": run_check}[args.what](args)
 

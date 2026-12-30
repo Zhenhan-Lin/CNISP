@@ -122,6 +122,11 @@ python3 "$HERE/scripts/select_single_stage_cases.py" --selection "$SELECTION" \
     --count-predictions "$S_PRED_DIR" ${TRAINER:+--trainer "$TRAINER"}
 
 echo "[predict-S] done: $S_PRED_DIR"
+if [[ -n "$TRAINER" ]]; then
+    echo "[predict-S] next: the table (an arm of D2 is read on the count above, not on an alignment record):"
+    echo "            bash nnunet-c/run_build_regenerated_table.sh $FOLD $SELECTION with_single_stage $TRAINER"
+    exit 0
+fi
 echo "[predict-S] next: the alignment check, before any metric is read (it waits for B's new"
 echo "            predictions of '$SELECTION': bash nnunet-c/run_regenerate_stage2.sh B $FOLD $SELECTION):"
-echo "            python3 nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold $FOLD --selection $SELECTION${TRAINER:+ --trainer $TRAINER}"
+echo "            python3 nnunet-c/diagnostics/check_stage2_alignment.py --arm S --fold $FOLD --selection $SELECTION"

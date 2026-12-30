@@ -17,7 +17,9 @@
 #
 # Training gate: the inventory's training gate (facts, A1 to A4), the environment
 # check (B0) and the smoke test passed. It does not wait for the new predictions
-# of B and C; every comparison does.
+# of B and C; every comparison does. A trainer of Task D2 (--scratch) is not asked
+# for the smoke record (decision of 2026-12-30): the record is of D1's class, from
+# the trainer file as it was before the classes of D2 were added to it.
 # It refuses to run when an installed runtime module, corrector_resampling.py or
 # the single-stage trainer differs from the repository's, and installs nothing.
 # Their SHA-256, the host, the GPU and the nnunetv2 / torch versions are recorded
@@ -69,8 +71,10 @@ done
 RUN_RECORD="$HERE/staging/_single_stage/runs/train_fold${FOLD}_$(date +%Y%m%d_%H%M%S).json"
 RECORD=(--record "$RUN_RECORD" --what "training of the single-stage control, fold $FOLD, RESUME=${RESUME:-0}${SCRATCH:+, $SCRATCH}")
 if [[ "$DRY_RUN" == 1 ]]; then RECORD=(); RUN_RECORD="none (dry run)"; fi
+SMOKE="--require smoke"
+[[ -z "$SCRATCH" ]] || SMOKE=""          # Task D2: see "Training gate" above
 S_ENV="$(python3 "$HERE/scripts/single_stage_env.py" --fold "$FOLD" ${SCRATCH:+--trainer "$SCRATCH"} \
-    --require env --require modules --require plan --require smoke --export-training-env \
+    --require env --require modules --require plan $SMOKE --export-training-env \
     ${RECORD[@]+"${RECORD[@]}"})" || exit 1
 eval "$S_ENV"
 
