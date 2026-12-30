@@ -43,11 +43,13 @@ is copied to its place only when all its outputs are finished.
     python3 nnunet-c/diagnostics/e1b_run.py --self-test
 
 --check (outputs under e1b/check/) does three things and stops:
-  1. the stored degraded CT of atlas_orbit0003, step 9, run as if it were a real
-     thick series with k forced to 9 and the iso spacing of the stored test
-     inputs of the main evaluation (a file can only equal one built on its own
-     grid), compared with the files of the main evaluation; CNISP is run twice
-     (it has no seed);
+  1. the stored degraded CT of atlas_orbit0003 (source id
+     atlas_orbit0003_ubMask_al2_fill), step 9, run as if it were a real thick
+     series with k forced to 9 and the iso spacing of the stored test inputs of
+     the main evaluation (a file can only equal one built on its own grid),
+     compared with the files of the main evaluation; CNISP is run twice (it has
+     no seed). The files of the main evaluation it reads are looked up first:
+     the run stops before any model step when one is missing;
   2. the same case with the settings of the real pairs (k from the rule, the
      plan's iso spacing), against 1 (only when one of the two is not that of 1);
   3. the two real pairs of the task text with their printout and overlay PNGs.
@@ -83,7 +85,10 @@ from lib import e1b  # noqa: E402
 
 TAG = "[e1b]"
 CHUNK = 8                            # pairs per pass of --all: a pass is finished and recorded before the next starts
-SIM_CASE, SIM_STEP, SIM_K = "atlas_orbit0003", 9, 9
+# The simulated series of --check, "atlas_orbit0003 at step 9" of the decision text. SIM_CASE is that case's source
+# id in the main evaluation: its files there are <SIM_CASE>_0000.nii.gz, corr_<SIM_CASE>_step09.nii.gz, ...
+SIM_CASE, SIM_STEP, SIM_K = "atlas_orbit0003_ubMask_al2_fill", 9, 9
+SIM_UID = "simorbit0003"             # its name here: no '_', no 'atlas_' prefix, no 'step'
 STAGE1 = {"dataset_id": 835, "trainer": "nnUNetTrainer", "plan": "nnUNetPlans", "configuration": "3d_fullres",
           "folds": [2], "checkpoint": "checkpoint_final.pth"}          # the task text
 STAGE2_FOLD = 0
@@ -341,6 +346,62 @@ def resolve(args) -> Dict:
             "cnisp_paths_yaml": paths_yaml, "cnisp_train_yaml": CNISP_DIR / "configs" / env_c["CNISP_TRAIN_YAML"],
             "cnisp_test_yaml": test_yaml, "cnisp_test_cfg": test_cfg, "experiment": cfg["experiment"],
             "d1_dataset": env_b["CTRL_DATASET_ID"], "times": OrderedDict(), "failed": OrderedDict()}
+
+
+def main_files(R: Dict) -> Dict:
+    """The files of the main evaluation that part 1 of --check reads for the
+    simulated case, each named by the code that wrote or read it there. Stops
+    with every missing one, before anything is computed.
+
+    -> {degraded_ct, stage1_native, b_image, b_prior, u_crc, c_crc, d1, index:
+    Path; cnisp_entry, b_entry: the entry of the paper's index for this case and
+    step (lib.stage2_regen.arm_pairs), or None; cnisp_built_on: the CNISP mask
+    control C is built on, or None with the reason in cnisp_built_on_why (the
+    report names this file and compares with nothing in it: it does not stop
+    the run)}."""
+    pre, cfg = R["pre"], R["cfg"]
+    cid = ss.case_id(SIM_CASE, SIM_STEP)
+    sb = rg.stored_input_dir(R["env_b"])
+    want = OrderedDict()                 # key -> (what it is, where it may be: the first that exists is read)
+    want["degraded_ct"] = ("the stored degraded CT", [pre.degraded_ct_path(cfg, SIM_CASE, SIM_STEP)])
+    want["stage1_native"] = ("the stage-1 mask on the native grid", [pre._b_prelabel_path(cfg, SIM_CASE, SIM_STEP)])
+    want["b_image"] = ("control B's stored CT channel", [sb / "imagesTs" / f"{cid}_0000.nii.gz"])
+    want["b_prior"] = ("control B's stored prior", [sb / "prevsegTs" / f"{cid}.nii.gz"])
+    for m, env in (("u_crc", R["env_b"]), ("c_crc", R["env_c"])):
+        want[m] = (f"the {e1b.METHODS[m]} prediction", [rg.new_pred_dir(env, STAGE2_FOLD, "all") / f"{cid}.nii.gz",
+                                                        rg.old_pred_dir(env, STAGE2_FOLD) / f"{cid}.nii.gz"])
+    want["d1"] = (f"the {e1b.METHODS['d1']} prediction",
+                  [Path(ss.run_names(STAGE2_FOLD, "all")["S_PRED_DIR"]) / f"{cid}.nii.gz"])
+    want["index"] = ("the paper's index", [ss.PAPER_MASK_INDEX])
+    out: Dict = {"cnisp_built_on": None, "cnisp_built_on_why": None, "cnisp_entry": None, "b_entry": None}
+    missing = []
+    try:
+        built_on = Path(pre._c_prelabel_path(cfg, SIM_CASE, SIM_STEP))
+        out["cnisp_built_on"] = built_on if built_on.is_file() else None
+        out["cnisp_built_on_why"] = None if built_on.is_file() else f"no file {built_on}"
+    except (FileNotFoundError, KeyError) as e:      # no manifest of that step, or the case is not in it
+        out["cnisp_built_on_why"] = str(e.args[0] if e.args else e)
+    for key, (what, places) in want.items():
+        out[key] = next((Path(p) for p in places if Path(p).is_file()), None)
+        if out[key] is None:
+            missing.append(f"{what}: " + ", nor ".join(str(p) for p in places))
+    if out["index"] is not None:
+        index = ss.load_json(out["index"])
+        for key, arm in (("cnisp_entry", rg.arm_labels()["ARM_CNISP"]), ("b_entry", rg.arm_of("B"))):
+            out[key] = {(p["case"], p["step"]): p for p in rg.arm_pairs(index, arm)}.get((SIM_CASE, SIM_STEP))
+        e = out["cnisp_entry"]
+        if e is not None and not Path(e["pred_path"]).is_file():
+            missing.append(f"the file of the paper's {e['entry']['arm']!r} arm: {e['pred_path']}")
+    if missing:
+        raise ss.Stop(f"part 1 of --check compares with the files of the main evaluation of {SIM_CASE}, step "
+                      f"{SIM_STEP}; {len(missing)} of them {'is' if len(missing) == 1 else 'are'} not there (nothing "
+                      f"was computed):\n    " + "\n    ".join(missing))
+    say(f"files of the main evaluation that part 1 of --check reads ({SIM_CASE}, step {SIM_STEP}):")
+    for key, (what, _) in want.items():
+        say(f"    {what}: {out[key]}")
+    say(f"    the CNISP mask control C is built on (named in the report, compared with nothing): "
+        f"{out['cnisp_built_on'] or 'not found: ' + out['cnisp_built_on_why']}")
+    return out
 
 
 def add_time(R: Dict, step: str, seconds: float) -> None:
@@ -767,8 +828,8 @@ def b6_check(R: Dict, u: Dict, out_dir: Path) -> Optional[Dict]:
         d = [x["distance_mm"] for x in e1b.match_globes(gt, gr, M)]
         dice = em.dice_of(u["files"]["stage1_thick_grid"], ref_img, M, tmp, f"{u['uid']}__b6_{name}")
         out[name] = {"centroid_mm": d, "dice": dice, "macro": float(np.mean(list(dice.values())))}
-    out["improves"] = bool(out["after"]["macro"] > out["before"]["macro"]
-                           and np.nanmax(out["after"]["centroid_mm"]) < np.nanmax(out["before"]["centroid_mm"]))
+    da, db = out["after"]["centroid_mm"], out["before"]["centroid_mm"]      # empty when stage 1 found no globe
+    out["improves"] = bool(da and db and out["after"]["macro"] > out["before"]["macro"] and np.nanmax(da) < np.nanmax(db))
     return out
 
 
@@ -778,6 +839,11 @@ def prior_offset(R: Dict, u: Dict) -> Dict:
     n, na = load(u["files"]["cnisp"])
     b, ba = load(u["s2"]["prior_b"])
     return cpo.measure((c > 0, ca), (n > 0, na), (b > 0, ba), u["grid"]["world_axis"])
+
+
+def fmt_mm(v: Optional[float]) -> str:
+    """An offset of prior_offset: None when one of its two masks is empty."""
+    return "not measured (a mask is empty)" if v is None else f"{v:+.3f} mm"
 
 
 # ── overlay PNGs (display only: nearest-neighbour samples on world-aligned planes) ──
@@ -917,9 +983,8 @@ def fmt_where(w: Dict) -> str:
 
 def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) -> List[str]:
     """Part 1 (and 2) of --check. -> failures."""
-    pre, cfg = R["pre"], R["cfg"]
+    main = R["main"]
     lab = R["labels"]
-    cid = ss.case_id(SIM_CASE, SIM_STEP)
     fails: List[str] = []
     say("=" * 100)
     say(f"1. EQUIVALENCE on a simulated series: {SIM_CASE}, step {SIM_STEP}, k forced to {SIM_K}, iso spacing "
@@ -936,7 +1001,7 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
             fails.append(f"{name}: {text}")
 
     # a. the stage-1 mask on the fine grid against sparse_step_09_native
-    main_native = pre._b_prelabel_path(cfg, SIM_CASE, SIM_STEP)
+    main_native = main["stage1_native"]
     fa, faff = load(sim["files"]["nnunet"])
     ma, maff = load(main_native)
     c = e1b.compare_on_common(fa, faff, ma, maff)
@@ -946,9 +1011,8 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
             f"{c['n_differ']} voxels differ on the common extent {c['common_shape']}"
             + ("" if c["n_differ"] == 0 else f"; Dice there {fmt_dice(e1b.dice_arrays(fa[cs], ma[cs], lab))}"))
     # b. the stage-2 grid and the CT channel
-    sb = rg.stored_input_dir(R["env_b"])
     mine, mine_aff = load(sim["s2"]["image"])
-    st, st_aff = load(sb / "imagesTs" / f"{cid}_0000.nii.gz")
+    st, st_aff = load(main["b_image"])
     same_grid = mine.shape == st.shape and np.allclose(mine_aff, st_aff, atol=1e-5)
     verdict("stage-2 grid", same_grid, f"shape {mine.shape} / {st.shape}, affine "
                                        f"{'equal' if np.allclose(mine_aff, st_aff, atol=1e-5) else 'DIFFERS'}")
@@ -957,22 +1021,16 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
         verdict("CT channel", d == 0.0, f"largest absolute difference {d:g}")
         # c. B's prior, on the common extent: before the last slice centre of the series
         pm, _ = load(sim["s2"]["prior_b"])
-        ps, _ = load(sb / "prevsegTs" / f"{cid}.nii.gz")
+        ps, _ = load(main["b_prior"])
         w = where_differ(pm, ps, sim["ends"], sim["iso"])
         verdict("control B's prior", w["inside"] == 0, fmt_where(w))
     # d, e. U-CRC and D1 against the files of the main evaluation
-    for m, env, ctrl in (("u_crc", R["env_b"], "B"), ("d1", None, None)):
-        if m == "d1":
-            main_p = Path(ss.run_names(STAGE2_FOLD, "all")["S_PRED_DIR"]) / f"{cid}.nii.gz"
-            same_w = True
-        else:
-            new_p = rg.new_pred_dir(env, STAGE2_FOLD, "all") / f"{cid}.nii.gz"
-            main_p = new_p if new_p.is_file() else rg.old_pred_dir(env, STAGE2_FOLD) / f"{cid}.nii.gz"
-            fold = rg.model_dir(env) / f"fold_{STAGE2_FOLD}"
+    for m in ("u_crc", "d1"):
+        main_p = main[m]
+        same_w = True
+        if m == "u_crc":
+            fold = rg.model_dir(R["env_b"]) / f"fold_{STAGE2_FOLD}"
             same_w = weights_equal(fold / STAGE2_CHK, fold / rg.EVAL_CHK)
-        if not main_p.is_file():
-            verdict(e1b.METHODS[m], False, f"no file of the main evaluation: {main_p}")
-            continue
         a, aa = load(sim["files"][m])
         b, ba = load(main_p)
         one_grid = a.shape == b.shape and np.allclose(aa, ba, atol=1e-5)
@@ -986,21 +1044,21 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
                    + {True: "the same weights", False: "DIFFERENT weights", None: "(one is missing)"}[same_w]))
     # f. CNISP and C-CRC: report only
     arm = rg.arm_labels()["ARM_CNISP"]
-    found = {(p["case"], p["step"]): p for p in rg.arm_pairs(ss.load_json(ss.PAPER_MASK_INDEX), arm)}.get((SIM_CASE, SIM_STEP))
-    built_on = Path(pre._c_prelabel_path(cfg, SIM_CASE, SIM_STEP))
+    found, built_on = main["cnisp_entry"], main["cnisp_built_on"]
+    built_txt = str(built_on) if built_on is not None else f"not found ({main['cnisp_built_on_why']})"
     if found is None:
         say(f"   CNISP (report only): the paper's index has no {arm!r} entry for this case and step; the file control C "
-            f"is built on is {built_on}, its label scheme is not recorded: no Dice")
+            f"is built on is {built_txt}, its label scheme is not recorded: no Dice")
     else:
         main_cn, entry = Path(found["pred_path"]), found["entry"]
+        off = int(entry.get("offset_pred", 0))                  # as simulation/evaluation/metrics.py reads the index
         say(f"   CNISP (report only; the file of the paper's {arm!r} arm, on the grid of the manual label, scheme "
-            f"{entry['pred_scheme']}, offset {entry['offset_pred']}; "
-            + ("the file control C is built on" if main_cn.resolve() == built_on.resolve()
-               else f"NOT the file control C is built on, which is {built_on}") + "):")
+            f"{entry['pred_scheme']}, offset {off}; "
+            + ("the file control C is built on" if built_on is not None and main_cn.resolve() == built_on.resolve()
+               else f"NOT the file control C is built on, which is {built_txt}") + "):")
         say(f"       here against the main evaluation ({main_cn}): Dice "
-            f"{fmt_dice(dice_files(sim['files']['cnisp'], main_cn, entry['pred_scheme'], int(entry['offset_pred'])))}")
-    new_c = rg.new_pred_dir(R["env_c"], STAGE2_FOLD, "all") / f"{cid}.nii.gz"
-    main_c = new_c if new_c.is_file() else rg.old_pred_dir(R["env_c"], STAGE2_FOLD) / f"{cid}.nii.gz"
+            f"{fmt_dice(dice_files(sim['files']['cnisp'], main_cn, entry['pred_scheme'], off))}")
+    main_c = main["c_crc"]
     say(f"   C-CRC (report only): here against the main evaluation ({main_c}): Dice "
         f"{fmt_dice(dice_files(sim['files']['c_crc'], main_c))}")
     if run2.get("failed"):
@@ -1010,7 +1068,7 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
         say(f"                                 C-CRC Dice {fmt_dice(dice_files(sim['files']['c_crc'], run2['files']['c_crc']))}")
     po = prior_offset(R, sim)
     say(f"   control C's prior against the CNISP mask of the dense path, along the slice axis: "
-        f"{po['a_b']:+.3f} mm (expected (fine - iso) / 2 = {po['expected']:+.3f} mm)")
+        f"{fmt_mm(po['a_b'])} (expected (fine - iso) / 2 = {po['expected']:+.3f} mm)")
     say("=" * 100)
     rule_k = e1b.fine_k(g["thick_mm"])
     say(f"2. THE SAME CASE with the settings of the real pairs: k from the rule (slice spacing {g['thick_mm']:.4f} mm "
@@ -1035,18 +1093,18 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
                          ", ".join(f"{x['distance_mm']:.3f}" for x in e1b.match_globes(a, b))])
         print(rp.table(["method", "Dice against the output of 1", "globe centroid distance (mm)"], body))
         # report only: 1 and 2 each against the ground truth of this case and step, by the metric code of the main table
-        gt = {(q["case"], q["step"]): q
-              for q in rg.arm_pairs(ss.load_json(ss.PAPER_MASK_INDEX), rg.arm_of("B"))}.get((SIM_CASE, SIM_STEP))
+        gt = main["b_entry"]
         if gt is None or not Path(gt["gt_path"]).is_file():
             say("   the paper's index names no ground-truth file on disk for this case and step: 1 and 2 are not "
                 "compared against it")
         else:
             e = gt["entry"]
+            off = int(e.get("offset_gt", 0))                    # as simulation/evaluation/metrics.py reads the index
             say(f"   1 and 2 against the ground truth of the main evaluation ({gt['gt_path']}, scheme {e['gt_scheme']}, "
-                f"offset {e['offset_gt']}): Dice per structure, their mean, and 2 - 1 of the mean")
+                f"offset {off}): Dice per structure, their mean, and 2 - 1 of the mean")
             body = []
             for m in e1b.METHODS:
-                da, db = (dice_files(u["files"][m], gt["gt_path"], e["gt_scheme"], int(e["offset_gt"])) for u in (sim, rule))
+                da, db = (dice_files(u["files"][m], gt["gt_path"], e["gt_scheme"], off) for u in (sim, rule))
                 ma, mb = (float(np.mean(list(d.values()))) for d in (da, db))
                 body.append([e1b.METHODS[m], fmt_dice(da), fmt_dice(db), f"{ma:.4f}", f"{mb:.4f}", f"{mb - ma:+.4f}"])
             print(rp.table(["method", f"1 (iso {sim['iso']:.7f}, k {sim['grid']['k']})",
@@ -1081,8 +1139,8 @@ def report_pair(R: Dict, u: Dict, out_dir: Path, png_dir: Path) -> List[str]:
     if not u["centroid_ok"]:
         fails.append(f"{u['pair_id']}: a globe centroid is further than {e1b.CENTROID_MAX_MM} mm from the stage-1 one")
     po = prior_offset(R, u)
-    say(f"   control C's prior against the CNISP mask of the dense path, along the slice axis: {po['a_b']:+.3f} mm "
-        f"(expected (fine - iso) / 2 = {po['expected']:+.3f} mm); against control B's prior {po['a_c']:+.3f} mm")
+    say(f"   control C's prior against the CNISP mask of the dense path, along the slice axis: {fmt_mm(po['a_b'])} "
+        f"(expected (fine - iso) / 2 = {po['expected']:+.3f} mm); against control B's prior {fmt_mm(po['a_c'])}")
     if u["moved"] != (u["expect"] == "moved"):
         fails.append(f"{u['pair_id']}: its B6 record says moved = {u['moved']}")
     if b6 is not None:
@@ -1115,18 +1173,16 @@ def run_check(args) -> int:
         say(f"check pairs: {n}")
     R = resolve(args)
     root = e1b_dir / "check"
-    sim_ct = R["pre"].degraded_ct_path(R["cfg"], SIM_CASE, SIM_STEP)
-    if not Path(sim_ct).is_file():
-        raise ss.Stop(f"no stored degraded CT of {SIM_CASE} step {SIM_STEP}: {sim_ct}")
+    R["main"] = main_files(R)
+    sim_ct = R["main"]["degraded_ct"]
     import nibabel as nib
-    sim_uid = "sim" + SIM_CASE.replace("atlas_", "").replace("_", "")     # no '_', no 'atlas_' prefix, no 'step'
-    sim = {"uid": sim_uid, "thick": Path(sim_ct), "forced_k": SIM_K, "sim": True, "root": root / "sim_k_forced"}
-    run2 = {"uid": sim_uid + "b", "thick": Path(sim_ct), "forced_k": SIM_K, "sim": True, "root": root / "sim_run2",
-            "stage1_from": sim_uid}
+    sim = {"uid": SIM_UID, "thick": Path(sim_ct), "forced_k": SIM_K, "sim": True, "root": root / "sim_k_forced"}
+    run2 = {"uid": SIM_UID + "b", "thick": Path(sim_ct), "forced_k": SIM_K, "sim": True, "root": root / "sim_run2",
+            "stage1_from": SIM_UID}
     units = [sim, run2]
     rule = None
     if e1b.fine_k(e1b.slice_axis_of(nib.load(str(sim_ct)).affine)[1]) != SIM_K or abs(R["main_iso"] - R["iso"]) > ISO_TOL:
-        rule = {"uid": sim_uid + "r", "thick": Path(sim_ct), "sim": True, "root": root / "sim_pair_settings"}
+        rule = {"uid": SIM_UID + "r", "thick": Path(sim_ct), "sim": True, "root": root / "sim_pair_settings"}
         units.append(rule)
     real = []
     for pid, expect in chosen:
