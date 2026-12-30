@@ -122,7 +122,9 @@ def check_pairs(rows: Sequence[Dict], moved: Dict[str, Optional[bool]]) -> Tuple
     TT0074 (not moved) and TT0162 (moved) when each is in the Dice set with that
     B6 reading; otherwise the first not-moved and the first moved pair of the
     4-5 mm Dice set, in the order of selection.csv. ``moved``: pair_id -> the
-    'moved' value of its alignment record (None: no record)."""
+    reading of its alignment record (``b6_moved``; None: no record, or the
+    alignment was not computed). selection.csv lists every pair of the list, so
+    None is the normal case for pairs outside the Dice set."""
     dice = [r for r in rows if in_set(r, "dice_set")]
     ids = {r["pair_id"] for r in dice}
     want = ((CHECK_PAIRS[0], False), (CHECK_PAIRS[1], True))
@@ -132,6 +134,8 @@ def check_pairs(rows: Sequence[Dict], moved: Dict[str, Optional[bool]]) -> Tuple
     for pid, flag in want:
         if pid not in ids:
             notes.append(f"{pid} is not in the Dice set")
+        elif moved.get(pid) is None:
+            notes.append(f"{pid} has no B6 reading (no record, or its alignment was not computed)")
         elif moved.get(pid) is not flag:
             notes.append(f"{pid} is {'moved' if moved.get(pid) else 'not moved'} by its B6 record, "
                          f"not {'moved' if flag else 'not moved'}")
@@ -148,6 +152,14 @@ def check_pairs(rows: Sequence[Dict], moved: Dict[str, Optional[bool]]) -> Tuple
 
 # ── B6 ───────────────────────────────────────────────────────────────
 B6_CONVENTION = "x_thick = R (x_thin - centre) + centre + t"
+
+
+def b6_moved(rec: Dict) -> Optional[bool]:
+    """The 'moved' reading of an alignment record. None when the alignment of
+    the pair was not computed: real_pairs_alignment.py then writes status
+    'error' with the reason and no reading (22 of the 199 pairs of the list,
+    'no common coverage')."""
+    return bool(rec["moved"]) if rec.get("status") == "ok" else None
 
 
 def b6_matrix(rec: Dict) -> np.ndarray:

@@ -393,34 +393,39 @@ def phase_stage1(R: Dict, units: Sequence[Dict], work: Path) -> None:
         tf = list(predictor.plans_manager.transpose_forward)
         add_time(R, "stage 1: loading the model", time.time() - t0)
         for u in todo:
-            t0 = time.time()
-            thick = nib.load(str(u["thick"]))
-            g = e1b.fine_grid(thick.shape, thick.affine, u.get("forced_k"))
-            logits, props = P.predict_logits(predictor, torch, Path(u["thick"]))
-            seg = P.segmentation_from_logits(convert_fn, predictor, logits.clone(), props)
-            if tuple(seg.shape) != tuple(int(x) for x in props["shape_before_cropping"]):
-                fail(R, u, f"the thick-grid mask has shape {seg.shape}, the series as read "
-                           f"{props['shape_before_cropping']}")
-                continue
-            dst_t, dst_f = u["tmp"]["stage1_thick_grid"], u["tmp"]["nnunet"]
-            for d in (dst_t, dst_f):
-                d.parent.mkdir(parents=True, exist_ok=True)
-            rw.write_seg(seg.astype(np.uint8), str(dst_t), props)
-            t_img = nib.load(str(dst_t))
-            if tuple(t_img.shape[:3]) != tuple(thick.shape[:3]) or not np.allclose(t_img.affine, thick.affine, atol=1e-3):
-                fail(R, u, "nnU-Net's export on the thick grid does not have the grid nibabel reads from the series")
-                continue
-            plan = np.asarray(logits.argmax(0).cpu().numpy()).astype(np.uint8)
-            fine = resample_plan_to_native(plan, tf, P.detect_io2nib(rw, u["thick"]), props["bbox_used_for_cropping"],
-                                           np.asarray(thick.affine, dtype=np.float64), g["shape"], g["affine"])
-            if tuple(fine.shape) != tuple(g["shape"]):
-                fail(R, u, f"the fine-grid mask has shape {fine.shape}, not {g['shape']}")
-                continue
-            nib.save(nib.Nifti1Image(fine, g["affine"]), str(dst_f))
-            u["grid"] = g
-            u["times"]["stage 1 on the thick series (thick-grid export + fine-grid mask)"] = time.time() - t0
-            say(f"stage 1 {u['uid']}: slice spacing {g['thick_mm']:.4f} mm, k {g['k']}, fine spacing "
-                f"{g['fine_mm']:.4f} mm, fine grid {g['shape']}  ({time.time() - t0:.0f} s)")
+            try:
+                t0 = time.time()
+                thick = nib.load(str(u["thick"]))
+                g = e1b.fine_grid(thick.shape, thick.affine, u.get("forced_k"))
+                logits, props = P.predict_logits(predictor, torch, Path(u["thick"]))
+                seg = P.segmentation_from_logits(convert_fn, predictor, logits.clone(), props)
+                if tuple(seg.shape) != tuple(int(x) for x in props["shape_before_cropping"]):
+                    fail(R, u, f"the thick-grid mask has shape {seg.shape}, the series as read "
+                               f"{props['shape_before_cropping']}")
+                    continue
+                dst_t, dst_f = u["tmp"]["stage1_thick_grid"], u["tmp"]["nnunet"]
+                for d in (dst_t, dst_f):
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                rw.write_seg(seg.astype(np.uint8), str(dst_t), props)
+                t_img = nib.load(str(dst_t))
+                if tuple(t_img.shape[:3]) != tuple(thick.shape[:3]) or not np.allclose(t_img.affine, thick.affine, atol=1e-3):
+                    fail(R, u, "nnU-Net's export on the thick grid does not have the grid nibabel reads from the series")
+                    continue
+                plan = np.asarray(logits.argmax(0).cpu().numpy()).astype(np.uint8)
+                fine = resample_plan_to_native(plan, tf, P.detect_io2nib(rw, u["thick"]), props["bbox_used_for_cropping"],
+                                               np.asarray(thick.affine, dtype=np.float64), g["shape"], g["affine"])
+                if tuple(fine.shape) != tuple(g["shape"]):
+                    fail(R, u, f"the fine-grid mask has shape {fine.shape}, not {g['shape']}")
+                    continue
+                nib.save(nib.Nifti1Image(fine, g["affine"]), str(dst_f))
+                u["grid"] = g
+                u["times"]["stage 1 on the thick series (thick-grid export + fine-grid mask)"] = time.time() - t0
+                say(f"stage 1 {u['uid']}: slice spacing {g['thick_mm']:.4f} mm, k {g['k']}, fine spacing "
+                    f"{g['fine_mm']:.4f} mm, fine grid {g['shape']}  ({time.time() - t0:.0f} s)")
+            except ss.Stop:
+                raise
+            except (Exception, SystemExit) as e:  # noqa: BLE001   (this series' failure; the others go on)
+                fail(R, u, f"stage 1: {type(e).__name__}: {e}")
         del predictor
         try:
             torch.cuda.empty_cache()
@@ -596,27 +601,33 @@ def phase_stage2_inputs(R: Dict, units: Sequence[Dict], work: Path) -> None:
     for d in (images, pb, pc):
         d.mkdir(parents=True, exist_ok=True)
     for u in alive(units):
-        t0 = time.time()
-        uid = u["uid"]
-        thick = nib.load(str(u["thick"]))
-        ref_grid = bt.build_reference_grid(thick, [u["iso"]] * 3)
-        bt._ch.assemble_inference_case(
-            case_id=uid, ct_path=Path(u["thick"]), target_spacing=None, n_channels=1, structures=bt.STRUCTS,
-            images_dir=images, experiment=R["experiment"], ref_grid=ref_grid,
-            degraded_marker=u.get("marker"), allow_dense_ct=False)
-        tgt_shape, tgt_aff = ref_grid
-        for prior_dir, info in ((pb, {"path": u["tmp"]["nnunet"], "scheme": "nnunet"}),
-                                (pc, {"path": u["tmp"]["cnisp_iso"], "scheme": None})):
-            pre_nn = bt._nn_prelabel(info, uid, stage)
-            # the four lines of build_corrector_testset.py (cascade branch): the prior, order 0, on the CT's grid
-            pre_rs = bt._rs.resample_to_grid(nib.load(str(pre_nn)), tgt_shape, tgt_aff, order=0)
-            pre_arr = np.asanyarray(pre_rs.dataobj).astype(np.uint8)
-            e1b.assert_scheme(pre_arr, f"the prior of {uid} from {info['path']}", R["labels"])
-            nib.save(nib.Nifti1Image(pre_arr, np.asarray(tgt_aff)), str(prior_dir / f"{uid}.nii.gz"))
-        u["s2"] = {"image": images / f"{uid}_0000.nii.gz", "prior_b": pb / f"{uid}.nii.gz",
-                   "prior_c": pc / f"{uid}.nii.gz"}
-        u["ends"] = e1b.grid_ends(thick.shape, thick.affine, tgt_shape, np.asarray(tgt_aff))
-        u["times"]["stage-2 input (CT channel, priors of B and C)"] = time.time() - t0
+        try:
+            t0 = time.time()
+            uid = u["uid"]
+            thick = nib.load(str(u["thick"]))
+            ref_grid = bt.build_reference_grid(thick, [u["iso"]] * 3)
+            bt._ch.assemble_inference_case(
+                case_id=uid, ct_path=Path(u["thick"]), target_spacing=None, n_channels=1, structures=bt.STRUCTS,
+                images_dir=images, experiment=R["experiment"], ref_grid=ref_grid,
+                degraded_marker=u.get("marker"), allow_dense_ct=False)
+            tgt_shape, tgt_aff = ref_grid
+            for prior_dir, info in ((pb, {"path": u["tmp"]["nnunet"], "scheme": "nnunet"}),
+                                    (pc, {"path": u["tmp"]["cnisp_iso"], "scheme": None})):
+                pre_nn = bt._nn_prelabel(info, uid, stage)
+                # the four lines of build_corrector_testset.py (cascade branch): the prior, order 0, on the CT's grid
+                pre_rs = bt._rs.resample_to_grid(nib.load(str(pre_nn)), tgt_shape, tgt_aff, order=0)
+                pre_arr = np.asanyarray(pre_rs.dataobj).astype(np.uint8)
+                e1b.assert_scheme(pre_arr, f"the prior of {uid} from {info['path']}", R["labels"])
+                nib.save(nib.Nifti1Image(pre_arr, np.asarray(tgt_aff)), str(prior_dir / f"{uid}.nii.gz"))
+            u["s2"] = {"image": images / f"{uid}_0000.nii.gz", "prior_b": pb / f"{uid}.nii.gz",
+                       "prior_c": pc / f"{uid}.nii.gz"}
+            u["ends"] = e1b.grid_ends(thick.shape, thick.affine, tgt_shape, np.asarray(tgt_aff))
+            u["times"]["stage-2 input (CT channel, priors of B and C)"] = time.time() - t0
+        except Exception as e:  # noqa: BLE001   (this series' failure; the others go on)
+            fail(R, u, f"stage-2 input: {type(e).__name__}: {e}")
+            for q in (images / f"{u['uid']}_0000.nii.gz", pb / f"{u['uid']}.nii.gz", pc / f"{u['uid']}.nii.gz"):
+                if q.is_file():             # nnUNetv2_predict takes every image of the folder: none of a failed series
+                    q.unlink()
     R["s2_dirs"] = {"images": images, "pb": pb, "pc": pc}
 
 
@@ -739,7 +750,9 @@ def b6_check(R: Dict, u: Dict, out_dir: Path) -> Optional[Dict]:
     if not rec_p.is_file():
         raise ss.Stop(f"{u['pair_id']}: no B6 record {rec_p}")
     rec = ss.load_json(rec_p)
-    u["moved"] = bool(rec["moved"])
+    u["moved"] = e1b.b6_moved(rec)
+    if u["moved"] is None:
+        raise ss.Stop(f"{u['pair_id']}: its B6 record {rec_p} holds no reading ({rec.get('error') or rec.get('status')})")
     u["M"] = e1b.b6_matrix(rec) if u["moved"] else None
     if not u["moved"]:
         return None
@@ -1094,9 +1107,9 @@ def run_check(args) -> int:
     rows = e1b.load_checked_selection(out_dir, Path(args.csv))
     pairs = {p["pair_id"]: p for p in rp.read_pairs(Path(args.csv))}
     moved = {}
-    for r in rows:
+    for r in rows:                      # every pair of the list; a pair whose alignment was not computed reads None
         p = alignment.record_path(r["pair_id"], out_dir / rp.ALIGN_DIR.name)
-        moved[r["pair_id"]] = bool(ss.load_json(p)["moved"]) if p.is_file() else None
+        moved[r["pair_id"]] = e1b.b6_moved(ss.load_json(p)) if p.is_file() else None
     chosen, notes = e1b.check_pairs(rows, moved)
     for n in notes:
         say(f"check pairs: {n}")
@@ -1456,6 +1469,31 @@ def self_test() -> int:
           "spacing of their own series, the expected offset, the commit and every checkpoint; --resume skips it, another commit or checkpoint stops, no flag "
           "stops, --force removes the outputs first; a mask planted 2.25 mm off fails the centroid rule, the others "
           "pass; volumes of two 6 mm balls; two overlay PNGs written")
+    ok_rec = {"pair_id": "TT0074", "status": "ok", "moved": False, "reg_translation_mm": 0.2, "reg_rotation_deg": 0.1}
+    err_rec = {"pair_id": "TT0018", "status": "error", "error": "no common coverage"}
+    assert e1b.b6_moved(ok_rec) is False and e1b.b6_moved(dict(ok_rec, moved=True)) is True and e1b.b6_moved(err_rec) is None
+    sel = [{"pair_id": p, "patient": "P" + p, "bin": b, "dice_set": d, "volume_set": v, "dice_set_C": d, "volume_set_C": v}
+           for p, b, d, v in (("TT0018", "4-5 mm", "no", "no"), ("TT0050", "4-5 mm", "yes", "yes"),
+                              ("TT0060", "3 mm", "yes", "yes"), ("TT0074", "4-5 mm", "yes", "yes"),
+                              ("TT0100", "4-5 mm", "no", "yes"), ("TT0162", "4-5 mm", "yes", "yes"),
+                              ("TT0170", "4-5 mm", "yes", "yes"))]
+    readings = {"TT0018": None, "TT0050": False, "TT0060": True, "TT0074": False, "TT0100": None, "TT0162": True,
+                "TT0170": True}
+    assert e1b.check_pairs(sel, readings) == ([("TT0074", "not moved"), ("TT0162", "moved")], [])
+    got, notes = e1b.check_pairs(sel, dict(readings, TT0162=False))
+    assert got == [("TT0050", "not moved"), ("TT0170", "moved")] and "TT0162 is not moved" in notes[0], (got, notes)
+    got, notes = e1b.check_pairs(sel, dict(readings, TT0074=None))
+    assert got == [("TT0050", "not moved"), ("TT0162", "moved")] and "TT0074 has no B6 reading" in notes[0], (got, notes)
+    got, notes = e1b.check_pairs([r for r in sel if r["pair_id"] != "TT0074"], readings)
+    assert got == [("TT0050", "not moved"), ("TT0162", "moved")] and "TT0074 is not in the Dice set" in notes[0], (got, notes)
+    try:
+        e1b.check_pairs(sel, {k: (None if v is None else False) for k, v in readings.items()})
+        raise AssertionError("a check run without a moved pair")
+    except SystemExit:
+        pass
+    print("  ok    the B6 reading of a record: 'moved' of a computed alignment, none for one that was not computed "
+          "(status 'error', no 'moved' key); the check pairs with such pairs in selection.csv: TT0074 and TT0162, "
+          "else the first not-moved and the first moved pair of the 4-5 mm Dice set, with the reason")
     print("E1B RUN SELF-TEST PASSED")
     return 0
 
@@ -1485,6 +1523,7 @@ def main() -> int:
         ap.error("--gpu <id> is required")
     if args.resume and args.check:
         ap.error("--resume goes with --all")
+    say(f"code commit {ss.git_head() or 'unknown (no git checkout)'}")
     return run_check(args) if args.check else run_all(args)
 
 

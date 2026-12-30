@@ -130,7 +130,10 @@ def run(out_dir: Path, pair_csv: Path, e1b_dir: Path) -> int:
                 if not p.is_file():
                     raise ss.Stop(f"{pid} is in a Dice set and has no B6 record: {p}")
                 rec = ss.load_json(p)
-                moved = bool(rec["moved"])
+                moved = e1b.b6_moved(rec)
+                if moved is None:
+                    raise ss.Stop(f"{pid} is in a Dice set and its B6 record {p} holds no reading "
+                                  f"({rec.get('error') or rec.get('status')})")
                 M = e1b.b6_matrix(rec) if moved else None
             got = pair_rows(r, final[pid]["volume_set_final"], moved, M, e1b_dir, lab, Path(tmp))
             if any(x["structure"] == e1b.MACRO and x["abs_pct"] == "" for x in got):

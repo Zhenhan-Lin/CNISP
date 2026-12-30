@@ -1231,7 +1231,14 @@ section 13.
 `e1b_run.py` first resolves every path and checkpoint and stops before the GPU is
 used when one is missing, when the pair list, `pairs_all.csv` or `selection.csv` is
 not the file `selection_rules.txt` records, or when the iso spacing cannot be
-settled (next paragraph). `<GPU>` is the id chosen after `nvidia-smi`.
+settled (next paragraph). `<GPU>` is the id chosen after `nvidia-smi`. The first
+line of a run is the commit of the code that runs (`code commit ...`).
+
+`selection.csv` lists every pair of the pair list, and the B6 record of a pair
+whose alignment was not computed (`status` `error`, e.g. no common coverage) has
+no `moved` reading. Only the pairs of a Dice set need a reading, and by the
+selection rules they have one; a Dice-set pair without one is not taken as a
+check pair (the reason is printed) and stops `e1b_metrics.py`.
 
 Iso spacing (decision of 2026-12-30). Every real pair is built on the plan's iso
 spacing (`lib/resample.py::resolve_target_spacing`: `target_spacing` of
@@ -1251,7 +1258,7 @@ own series; `provenance.json` holds both.
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_run.py --check --gpu <GPU>
 ```
-Look at: the two lines `iso spacing` and the `NOTE` under them when the real pairs run with another spacing than the main evaluation; part `1.` (lines `ok` / `FAIL`: the stage-1 mask on the fine grid, the stage-2 grid, the CT channel, control B's prior, U-CRC, D1 against the files of the main evaluation; for the prior, and for a prediction that is not bit-identical, the differing voxels are counted `inside`, `on the faces left out` and `after the last slice centre`, and for the prior only `inside` decides; CNISP and C-CRC with the two-fit yardstick), part `2.` (the same case with the settings of the real pairs; run only when the rule gives another k than 9 or the plan's iso spacing is not that of part 1: per method the Dice against the output of 1 and the globe centroid distance, then 1 and 2 against the ground truth of the main evaluation), part `3.` per pair (label mapping, fine grid, first and last centres of the stage-2 grid, volumes, globe centroid distances, the offset of control C's prior, Dice and centroid distance before and after B6's move for the moved pair, time per step), and the last line `CHECK RUN:`. Paste all of it, and send the PNGs of `nnunet-c/real_pairs/e1b/check/png/`. A second check run needs `--force` (an existing output is never reused).
+Look at: the first line `code commit` (the commit of the bundle that was loaded last); the two lines `iso spacing` and the `NOTE` under them when the real pairs run with another spacing than the main evaluation; part `1.` (lines `ok` / `FAIL`: the stage-1 mask on the fine grid, the stage-2 grid, the CT channel, control B's prior, U-CRC, D1 against the files of the main evaluation; for the prior, and for a prediction that is not bit-identical, the differing voxels are counted `inside`, `on the faces left out` and `after the last slice centre`, and for the prior only `inside` decides; CNISP and C-CRC with the two-fit yardstick), part `2.` (the same case with the settings of the real pairs; run only when the rule gives another k than 9 or the plan's iso spacing is not that of part 1: per method the Dice against the output of 1 and the globe centroid distance, then 1 and 2 against the ground truth of the main evaluation), part `3.` per pair (label mapping, fine grid, first and last centres of the stage-2 grid, volumes, globe centroid distances, the offset of control C's prior, Dice and centroid distance before and after B6's move for the moved pair, time per step), and the last line `CHECK RUN:`. Paste all of it, and send the PNGs of `nnunet-c/real_pairs/e1b/check/png/`. A second check run needs `--force` (an existing output is never reused).
 
 ### 14.2 Full run (after the go)
 
@@ -1262,7 +1269,7 @@ nohup python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_r
 ```bash
 tail -f /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/real_pairs/e1b/run_all.log
 ```
-Look at: one line `done <pair>` per pair, lines `FAILED`, and the last line `FULL RUN:`. After an interruption the same command with `--resume` skips the pairs whose records match the current checkpoints and commit; a pair is copied to its place only when all its outputs are finished.
+Look at: one line `done <pair>` per pair, lines `FAILED`, and the last line `FULL RUN:`. An error in stage 1, in CNISP's patches or in the stage-2 input of one pair is that pair's `FAILED` line and the other pairs go on; a model command that fails stops the run. After an interruption the same command with `--resume` skips the pairs whose records match the current checkpoints and commit; a pair is copied to its place only when all its outputs are finished.
 
 ### 14.3 Volume set after the border rule, metrics, statistics (no GPU)
 
