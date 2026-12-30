@@ -38,6 +38,10 @@ has a record that matches the current checkpoints and commit (with --force as
 well: the other pairs are computed again instead of stopping the run). A series
 is copied to its place only when all its outputs are finished.
 
+An error of one pair stops the whole run (decision of 2026-12-30): nothing is
+computed for the pairs after it, and no pair of the pass it is in is written
+(the passes finished before stay; --resume goes on from there).
+
     python3 nnunet-c/diagnostics/e1b_run.py --check --gpu <id>
     python3 nnunet-c/diagnostics/e1b_run.py --all --gpu <id> [--resume | --force]
     python3 nnunet-c/diagnostics/e1b_run.py --self-test
@@ -65,6 +69,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -345,7 +350,7 @@ def resolve(args) -> Dict:
             "labels": e1b.labels(), "sub_env": sub_env, "cnisp_model": model, "cnisp_paths": cn_paths,
             "cnisp_paths_yaml": paths_yaml, "cnisp_train_yaml": CNISP_DIR / "configs" / env_c["CNISP_TRAIN_YAML"],
             "cnisp_test_yaml": test_yaml, "cnisp_test_cfg": test_cfg, "experiment": cfg["experiment"],
-            "d1_dataset": env_b["CTRL_DATASET_ID"], "times": OrderedDict(), "failed": OrderedDict()}
+            "d1_dataset": env_b["CTRL_DATASET_ID"], "times": OrderedDict()}
 
 
 def main_files(R: Dict) -> Dict:
@@ -408,19 +413,22 @@ def add_time(R: Dict, step: str, seconds: float) -> None:
     R["times"][step] = R["times"].get(step, 0.0) + seconds
 
 
-def fail(R: Dict, u: Dict, why: str) -> None:
-    R["failed"][u["uid"]] = why
-    u["failed"] = why
-    say(f"FAILED {u['uid']}: {why}")
+def pass_state(R: Dict) -> str:
+    """What a stop inside a pass leaves (finalize() is the last phase of a pass:
+    before it nothing of a pair is outside the work folder)."""
+    return (f"an error of one pair stops the whole run: no pair of this pass is written, its intermediate files stay "
+            f"under {R['work']}")
 
 
-def alive(units: Sequence[Dict]) -> List[Dict]:
-    return [u for u in units if not u.get("failed")]
+def stop_pair(R: Dict, u: Dict, why: str) -> None:
+    """An error of one pair (or series) stops the whole run (decision of
+    2026-12-30). Called only before finalize()."""
+    raise ss.Stop(f"{u['uid']}: {why}\n      {pass_state(R)}")
 
 
 # ── the phases of one pass ───────────────────────────────────────────
 def phase_reference(R: Dict, units: Sequence[Dict], work: Path) -> None:
-    todo = [u for u in alive(units) if u.get("thin")]
+    todo = [u for u in units if u.get("thin")]
     if not todo:
         return
     links, out = work / "ref_in", work / "ref_out"
@@ -432,8 +440,7 @@ def phase_reference(R: Dict, units: Sequence[Dict], work: Path) -> None:
     for u in todo:
         p = out / f"{u['uid']}.nii.gz"
         if not p.is_file():
-            fail(R, u, f"nnUNetv2_predict wrote no {p}")
-            continue
+            stop_pair(R, u, f"nnUNetv2_predict wrote no {p}")
         u["tmp"]["ref"] = p
 
 
@@ -442,7 +449,7 @@ def phase_stage1(R: Dict, units: Sequence[Dict], work: Path) -> None:
     for u in units:
         u["tmp"]["stage1_thick_grid"] = work / "stage1" / "thick_grid" / f"{u['uid']}.nii.gz"
         u["tmp"]["nnunet"] = work / "stage1" / "fine_grid" / f"{u['uid']}.nii.gz"
-    todo = [u for u in alive(units) if not u.get("stage1_from")]
+    todo = [u for u in units if not u.get("stage1_from")]
     if todo:
         if str(REPO_ROOT) not in sys.path:
             sys.path.insert(0, str(REPO_ROOT))
@@ -461,23 +468,21 @@ def phase_stage1(R: Dict, units: Sequence[Dict], work: Path) -> None:
                 logits, props = P.predict_logits(predictor, torch, Path(u["thick"]))
                 seg = P.segmentation_from_logits(convert_fn, predictor, logits.clone(), props)
                 if tuple(seg.shape) != tuple(int(x) for x in props["shape_before_cropping"]):
-                    fail(R, u, f"the thick-grid mask has shape {seg.shape}, the series as read "
-                               f"{props['shape_before_cropping']}")
-                    continue
+                    stop_pair(R, u, f"the thick-grid mask has shape {seg.shape}, the series as read "
+                                    f"{props['shape_before_cropping']}")
                 dst_t, dst_f = u["tmp"]["stage1_thick_grid"], u["tmp"]["nnunet"]
                 for d in (dst_t, dst_f):
                     d.parent.mkdir(parents=True, exist_ok=True)
                 rw.write_seg(seg.astype(np.uint8), str(dst_t), props)
                 t_img = nib.load(str(dst_t))
                 if tuple(t_img.shape[:3]) != tuple(thick.shape[:3]) or not np.allclose(t_img.affine, thick.affine, atol=1e-3):
-                    fail(R, u, "nnU-Net's export on the thick grid does not have the grid nibabel reads from the series")
-                    continue
+                    stop_pair(R, u, "nnU-Net's export on the thick grid does not have the grid nibabel reads from the "
+                                    "series")
                 plan = np.asarray(logits.argmax(0).cpu().numpy()).astype(np.uint8)
                 fine = resample_plan_to_native(plan, tf, P.detect_io2nib(rw, u["thick"]), props["bbox_used_for_cropping"],
                                                np.asarray(thick.affine, dtype=np.float64), g["shape"], g["affine"])
                 if tuple(fine.shape) != tuple(g["shape"]):
-                    fail(R, u, f"the fine-grid mask has shape {fine.shape}, not {g['shape']}")
-                    continue
+                    stop_pair(R, u, f"the fine-grid mask has shape {fine.shape}, not {g['shape']}")
                 nib.save(nib.Nifti1Image(fine, g["affine"]), str(dst_f))
                 u["grid"] = g
                 u["times"]["stage 1 on the thick series (thick-grid export + fine-grid mask)"] = time.time() - t0
@@ -485,20 +490,18 @@ def phase_stage1(R: Dict, units: Sequence[Dict], work: Path) -> None:
                     f"{g['fine_mm']:.4f} mm, fine grid {g['shape']}  ({time.time() - t0:.0f} s)")
             except ss.Stop:
                 raise
-            except (Exception, SystemExit) as e:  # noqa: BLE001   (this series' failure; the others go on)
-                fail(R, u, f"stage 1: {type(e).__name__}: {e}")
+            except (Exception, SystemExit):     # say which pair; the error itself follows
+                say(f"ERROR in stage 1 of {u['uid']} (the error follows); {pass_state(R)}")
+                raise
         del predictor
         try:
             torch.cuda.empty_cache()
         except Exception:  # noqa: BLE001
             pass
     by_uid = {u["uid"]: u for u in units}
-    for u in alive(units):
+    for u in units:
         src = by_uid.get(u.get("stage1_from") or "")
         if src is None:
-            continue
-        if src.get("failed"):
-            fail(R, u, f"its stage-1 masks are those of {src['uid']}, which failed")
             continue
         for key in ("stage1_thick_grid", "nnunet"):
             u["tmp"][key].parent.mkdir(parents=True, exist_ok=True)
@@ -552,7 +555,8 @@ def align_job(job_path: str) -> int:
                                          aligned / dense_l, aligned / dense_m)
             obs = acd._align_and_write(Path(u["thick_grid"]), u["uid"], f"dataset835_step_{tag}", patch_mm,
                                        aligned / f"{step_l}{tag}", aligned / f"{step_m}{tag}")
-        except Exception as e:  # noqa: BLE001   (recorded as this series' failure, printed by the caller)
+        except Exception as e:  # noqa: BLE001   (recorded for this series; the caller stops the run with all of them)
+            traceback.print_exc()           # into the log of this job
             res["error"] = f"CNISP's canonical alignment of a stage-1 mask: {type(e).__name__}: {e}"
             continue
         eyes = sorted(set(dense) & set(obs))
@@ -574,9 +578,6 @@ def align_job(job_path: str) -> int:
 def phase_cnisp(R: Dict, units: Sequence[Dict], work: Path) -> None:
     import nibabel as nib
     import yaml
-    us_all = alive(units)
-    if not us_all:
-        return
     base = work / "cnisp"
     base.mkdir(parents=True)
     main_sweep = R["cnisp_test_cfg"].get("adaptive_step_sweep") or {}
@@ -585,7 +586,7 @@ def phase_cnisp(R: Dict, units: Sequence[Dict], work: Path) -> None:
            "private_sweep": private_sweep, "root": str(base), "result": str(base / "align_result.json"),
            "units": [{"uid": u["uid"], "fine": str(u["tmp"]["nnunet"]), "thick_grid": str(u["tmp"]["stage1_thick_grid"]),
                       "k": u["grid"]["k"], "fine_mm": u["grid"]["fine_mm"], "world_axis": u["grid"]["world_axis"],
-                      "sim": bool(u.get("sim"))} for u in us_all]}
+                      "sim": bool(u.get("sim"))} for u in units]}
     with open(base / "align_job.json", "w") as f:
         json.dump(job, f, indent=1)
     add_time(R, "CNISP: canonical patches of the stage-1 masks",
@@ -594,14 +595,17 @@ def phase_cnisp(R: Dict, units: Sequence[Dict], work: Path) -> None:
     ar = ss.load_json(base / "align_result.json")
     say(f"CNISP patch size {ar['patch_size_mm']:g} mm (from the metadata of the trained model's patches)")
     groups: "OrderedDict[str, List[Dict]]" = OrderedDict()
-    for u in us_all:
+    errors = []                          # the patch job goes through every series of the pass: all of them at once
+    for u in units:
         res = ar["units"][u["uid"]]
         u["cnisp_yaml"] = res["group"]
         u["cnisp_eyes"] = {"fine-grid mask": res.get("dense"), "thick-grid mask": res.get("obs"), "run": res.get("eyes")}
         if res.get("error"):
-            fail(R, u, res["error"])
-            continue
+            errors.append(f"{u['uid']}: {res['error']}")
         groups.setdefault(res["group"], []).append(u)
+    if errors:
+        raise ss.Stop(f"CNISP's patches of the stage-1 masks (log: {work / 'logs' / 'cnisp_align.log'}):\n      "
+                      + "\n      ".join(errors) + f"\n      {pass_state(R)}")
     for name, us in groups.items():
         root = base / name
         aligned, out_base, iso_dir = root / "aligned", root / "out", root / "iso"
@@ -640,16 +644,12 @@ def phase_cnisp(R: Dict, units: Sequence[Dict], work: Path) -> None:
                 mf = d / "manifest.json"
                 name_ = (ss.load_json(mf).get("by_source_id") or {}).get(u["uid"]) if mf.is_file() else None
                 if not name_ or not (d / name_).is_file():
-                    fail(R, u, f"CNISP wrote no {what} mask for step {tag} ({mf}); see {log}")
-                    break
+                    stop_pair(R, u, f"CNISP wrote no {what} mask for step {tag} ({mf}); see {log}")
                 masks[what] = d / name_
-            if u.get("failed"):
-                continue
             img = nib.load(str(masks["native"]))
             g = u["grid"]
             if tuple(img.shape[:3]) != tuple(g["shape"]) or not np.allclose(img.affine, g["affine"], atol=1e-3):
-                fail(R, u, "the CNISP mask of the dense path is not on the fine grid")
-                continue
+                stop_pair(R, u, "the CNISP mask of the dense path is not on the fine grid")
             u["tmp"]["cnisp"], u["tmp"]["cnisp_iso"] = masks["native"], masks["iso"]
             u["times"]["CNISP (shared 03_infer call)"] = dt
 
@@ -661,7 +661,7 @@ def phase_stage2_inputs(R: Dict, units: Sequence[Dict], work: Path) -> None:
         work / "s2" / "remapped"
     for d in (images, pb, pc):
         d.mkdir(parents=True, exist_ok=True)
-    for u in alive(units):
+    for u in units:
         try:
             t0 = time.time()
             uid = u["uid"]
@@ -684,18 +684,13 @@ def phase_stage2_inputs(R: Dict, units: Sequence[Dict], work: Path) -> None:
                        "prior_c": pc / f"{uid}.nii.gz"}
             u["ends"] = e1b.grid_ends(thick.shape, thick.affine, tgt_shape, np.asarray(tgt_aff))
             u["times"]["stage-2 input (CT channel, priors of B and C)"] = time.time() - t0
-        except Exception as e:  # noqa: BLE001   (this series' failure; the others go on)
-            fail(R, u, f"stage-2 input: {type(e).__name__}: {e}")
-            for q in (images / f"{u['uid']}_0000.nii.gz", pb / f"{u['uid']}.nii.gz", pc / f"{u['uid']}.nii.gz"):
-                if q.is_file():             # nnUNetv2_predict takes every image of the folder: none of a failed series
-                    q.unlink()
+        except Exception:                   # say which pair; the traceback follows
+            say(f"ERROR in the stage-2 input of {u['uid']} (the traceback follows); {pass_state(R)}")
+            raise
     R["s2_dirs"] = {"images": images, "pb": pb, "pc": pc}
 
 
 def phase_stage2_predict(R: Dict, units: Sequence[Dict], work: Path) -> None:
-    us = alive(units)
-    if not us:
-        return
     d = R["s2_dirs"]
     eb, ec = R["env_b"], R["env_c"]
     for method, cmd in (
@@ -706,21 +701,20 @@ def phase_stage2_predict(R: Dict, units: Sequence[Dict], work: Path) -> None:
             ("d1", stage2_command(d["images"], work / "out_d1", R["d1_dataset"], eb["CONFIGURATION"],
                                   ss.S_TRAINER, ss.S_PLAN_NAME, None))):
         dt = sh(cmd, R["sub_env"], work / "logs" / f"{method}.log", e1b.METHODS[method])
-        add_time(R, f"{e1b.METHODS[method]}: nnUNetv2_predict ({len(us)} series)", dt)
-        for u in us:
+        add_time(R, f"{e1b.METHODS[method]}: nnUNetv2_predict ({len(units)} series)", dt)
+        for u in units:
             p = work / f"out_{method}" / f"{u['uid']}.nii.gz"
             if not p.is_file():
-                fail(R, u, f"nnUNetv2_predict wrote no {p}")
-            else:
-                u["tmp"][method] = p
+                stop_pair(R, u, f"nnUNetv2_predict wrote no {p}")
+            u["tmp"][method] = p
 
 
 def finalize(R: Dict, units: Sequence[Dict]) -> None:
-    """Copy the outputs of a finished series to their places (bytes, no re-save)
-    and write the records. Until here nothing of a series is outside the work
-    folder: an interrupted or failed series leaves no output."""
+    """Copy the outputs of the series of a finished pass to their places (bytes,
+    no re-save) and write the records. Until here nothing of a series is outside
+    the work folder: a pass that was interrupted or stopped leaves no output."""
     import nibabel as nib
-    for u in alive(units):
+    for u in units:
         g = u["grid"]
         for key in u["files"]:
             u["files"][key].parent.mkdir(parents=True, exist_ok=True)
@@ -989,8 +983,6 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
     say("=" * 100)
     say(f"1. EQUIVALENCE on a simulated series: {SIM_CASE}, step {SIM_STEP}, k forced to {SIM_K}, iso spacing "
         f"{R['main_iso']:.7f} mm (that of the stored test inputs of the main evaluation)")
-    if sim.get("failed"):
-        return [f"the simulated series failed: {sim['failed']}"]
     g = sim["grid"]
     say(f"   degraded CT {sim['thick']}: slice spacing {g['thick_mm']:.4f} mm, fine spacing {g['fine_mm']:.4f} mm, "
         f"fine grid {g['shape']}; CNISP test yaml: {sim.get('cnisp_yaml')}")
@@ -1061,11 +1053,8 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
     main_c = main["c_crc"]
     say(f"   C-CRC (report only): here against the main evaluation ({main_c}): Dice "
         f"{fmt_dice(dice_files(sim['files']['c_crc'], main_c))}")
-    if run2.get("failed"):
-        fails.append(f"the second CNISP run failed: {run2['failed']}")
-    else:
-        say(f"       yardstick, two fits here (same inputs, same 03_infer call, two case names): CNISP Dice {fmt_dice(dice_files(sim['files']['cnisp'], run2['files']['cnisp']))}")
-        say(f"                                 C-CRC Dice {fmt_dice(dice_files(sim['files']['c_crc'], run2['files']['c_crc']))}")
+    say(f"       yardstick, two fits here (same inputs, same 03_infer call, two case names): CNISP Dice {fmt_dice(dice_files(sim['files']['cnisp'], run2['files']['cnisp']))}")
+    say(f"                                 C-CRC Dice {fmt_dice(dice_files(sim['files']['c_crc'], run2['files']['c_crc']))}")
     po = prior_offset(R, sim)
     say(f"   control C's prior against the CNISP mask of the dense path, along the slice axis: "
         f"{fmt_mm(po['a_b'])} (expected (fine - iso) / 2 = {po['expected']:+.3f} mm)")
@@ -1076,8 +1065,6 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
     if rule is None:
         say(f"   the rule gives the forced k ({SIM_K}) and the plan's iso spacing is that of 1: the outputs of 1 are "
             f"those of 2, nothing more is run")
-    elif rule.get("failed"):
-        fails.append(f"the simulated series with the rule's k failed: {rule['failed']}")
     else:
         say("   CNISP is fitted again for 2 (it has no seed): for CNISP and C-CRC read the Dice against the yardstick "
             "of 1")
@@ -1118,8 +1105,6 @@ def report_pair(R: Dict, u: Dict, out_dir: Path, png_dir: Path) -> List[str]:
     fails: List[str] = []
     say("=" * 100)
     say(f"3. PAIR {u['pair_id']} ({u['expect']})")
-    if u.get("failed"):
-        return [f"{u['pair_id']} failed: {u['failed']}"]
     g, ends = u["grid"], u["ends"]
     say(f"   thick series {u['thick']}")
     say(f"   thin series  {u['thin']}")
@@ -1260,29 +1245,24 @@ def run_all(args) -> int:
         chunk = units[i:i + CHUNK]
         work = e1b_dir / "work" / f"{stamp}_pass{i // CHUNK + 1:03d}"
         say(f"pass {i // CHUNK + 1}: {[u['uid'] for u in chunk]}")
-        run_pass(R, chunk, work)
-        for u in alive(chunk):
+        run_pass(R, chunk, work)         # an error of one pair stops the run in here: nothing of the pass is written
+        for u in chunk:
             centroid_check(R, u)
             say(f"done {u['uid']}: k {u['grid']['k']}, globe centroids within {u['centroid_worst_mm']:.3f} mm of "
                 f"stage 1" + ("" if u["centroid_ok"] else f"  ABOVE {e1b.CENTROID_MAX_MM} mm"))
             if not u["centroid_ok"]:
                 bad_centroid.append(u["uid"])
-        if all(not u.get("failed") for u in chunk):
-            for d in ("stage1", "s2", "cnisp", "ref_in", "ref_out", "out_c_crc", "out_u_crc", "out_d1"):
-                shutil.rmtree(work / d, ignore_errors=True)      # intermediate files of this pass; the logs stay
-        else:
-            say(f"a series of this pass failed: its intermediate files stay under {work}")
+        for d in ("stage1", "s2", "cnisp", "ref_in", "ref_out", "out_c_crc", "out_u_crc", "out_d1"):
+            shutil.rmtree(work / d, ignore_errors=True)          # intermediate files of this pass; the logs stay
     say("time per step:")
     for k, v in R["times"].items():
         say(f"   {k}: {v:.0f} s")
-    for uid, why in R["failed"].items():
-        say(f"FAILED {uid}: {why}")
     if bad_centroid:
-        say(f"globe centroid further than {e1b.CENTROID_MAX_MM} mm from the stage-1 prediction: {bad_centroid}")
-    ok = not R["failed"] and not bad_centroid
-    say(f"FULL RUN: {len(units) - len(R['failed'])} of {len(units)} pairs written"
-        + ("" if ok else "; see the lines above: nothing was dropped or corrected here"))
-    return 0 if ok else 2
+        say(f"globe centroid further than {e1b.CENTROID_MAX_MM} mm from the stage-1 prediction (the pairs are written; "
+            f"nothing was dropped or corrected here): {bad_centroid}")
+    say(f"FULL RUN: all {len(rows)} pairs of the volume set are written ({len(units)} in this run, {len(skipped)} "
+        f"skipped by --resume)")
+    return 0 if not bad_centroid else 2
 
 
 # ── self-test (no GPU, no nnunetv2: arithmetic and decisions) ────────
