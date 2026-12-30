@@ -1230,16 +1230,28 @@ section 13.
 
 `e1b_run.py` first resolves every path and checkpoint and stops before the GPU is
 used when one is missing, when the pair list, `pairs_all.csv` or `selection.csv` is
-not the file `selection_rules.txt` records, or when the iso spacing the launcher
-resolves is not the voxel size of the stored test inputs of the main evaluation.
-`<GPU>` is the id chosen after `nvidia-smi`.
+not the file `selection_rules.txt` records, or when the iso spacing cannot be
+settled (next paragraph). `<GPU>` is the id chosen after `nvidia-smi`.
+
+Iso spacing (decision of 2026-12-30). Every real pair is built on the plan's iso
+spacing (`lib/resample.py::resolve_target_spacing`: `target_spacing` of
+`corrector.yaml`, else the spacing of the 835 plan json for `3d_fullres`), not on
+the value `run_corrector_predict.sh` resolves (`ISO_MM`, else `predict.iso_mm` of
+`corrector.yaml`); an `ISO_MM` in the environment does not change it. Part 1 of
+the check run alone is built on the voxel size of the stored test inputs of the
+main evaluation, because it is compared with those files. The script prints both
+in two lines `iso spacing ...` and stops when the plan's spacing is not one number,
+when the `plans.json` of a stage-2 model (C-CRC, U-CRC, D1) has another spacing,
+or when the stored inputs of B and C have neither the spacing the launcher
+resolves nor the plan's. Every record (`<file>.json`) holds the iso spacing of its
+own series; `provenance.json` holds both.
 
 ### 14.1 Check run (three parts, then it stops)
 
 ```bash
 python3 /fs5/p_masi/linz18/local_projects/CNISP/nnunet-c/diagnostics/e1b_run.py --check --gpu <GPU>
 ```
-Look at: part `1.` (lines `ok` / `FAIL`: the stage-1 mask on the fine grid, the stage-2 grid, the CT channel, control B's prior, U-CRC, D1 against the files of the main evaluation; CNISP and C-CRC with the two-fit yardstick), part `2.` (only when the rule gives another k than 9), part `3.` per pair (label mapping, fine grid, first and last centres of the stage-2 grid, volumes, globe centroid distances, the offset of control C's prior, Dice and centroid distance before and after B6's move for the moved pair, time per step), and the last line `CHECK RUN:`. Paste all of it, and send the PNGs of `nnunet-c/real_pairs/e1b/check/png/`. A second check run needs `--force` (an existing output is never reused).
+Look at: the two lines `iso spacing` and the `NOTE` under them when the real pairs run with another spacing than the main evaluation; part `1.` (lines `ok` / `FAIL`: the stage-1 mask on the fine grid, the stage-2 grid, the CT channel, control B's prior, U-CRC, D1 against the files of the main evaluation; for the prior, and for a prediction that is not bit-identical, the differing voxels are counted `inside`, `on the faces left out` and `after the last slice centre`, and for the prior only `inside` decides; CNISP and C-CRC with the two-fit yardstick), part `2.` (the same case with the settings of the real pairs; run only when the rule gives another k than 9 or the plan's iso spacing is not that of part 1: per method the Dice against the output of 1 and the globe centroid distance, then 1 and 2 against the ground truth of the main evaluation), part `3.` per pair (label mapping, fine grid, first and last centres of the stage-2 grid, volumes, globe centroid distances, the offset of control C's prior, Dice and centroid distance before and after B6's move for the moved pair, time per step), and the last line `CHECK RUN:`. Paste all of it, and send the PNGs of `nnunet-c/real_pairs/e1b/check/png/`. A second check run needs `--force` (an existing output is never reused).
 
 ### 14.2 Full run (after the go)
 

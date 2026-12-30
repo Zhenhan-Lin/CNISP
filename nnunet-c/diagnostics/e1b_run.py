@@ -24,7 +24,9 @@ called with the real thick series where that code takes the simulated one:
               output_basedir, casefiles_dir under e1b/work/)     -> pred/cnisp/
   stage-2     scripts/build_corrector_testset.py: build_reference_grid, the CT
   input       channel, the prior of B (the fine-grid stage-1 mask) and of C (the
-              isotropic CNISP mask), on the iso spacing the main evaluation used
+              isotropic CNISP mask), on the PLAN's iso spacing (decision of
+              2026-12-30: lib/resample.py::resolve_target_spacing, not the value
+              run_corrector_predict.sh resolves)
   U-CRC, C-CRC, D1   nnUNetv2_predict as run_regenerate_stage2.sh and
               run_predict_single_stage.sh call it, checkpoint_final.pth
                                                -> pred/u_crc/, pred/c_crc/, pred/d1/
@@ -42,10 +44,12 @@ is copied to its place only when all its outputs are finished.
 
 --check (outputs under e1b/check/) does three things and stops:
   1. the stored degraded CT of atlas_orbit0003, step 9, run as if it were a real
-     thick series with k forced to 9, compared with the files of the main
-     evaluation; CNISP is run twice (it has no seed);
-  2. the same case with k from the rule, against 1 (only when the rule gives
-     another k);
+     thick series with k forced to 9 and the iso spacing of the stored test
+     inputs of the main evaluation (a file can only equal one built on its own
+     grid), compared with the files of the main evaluation; CNISP is run twice
+     (it has no seed);
+  2. the same case with the settings of the real pairs (k from the rule, the
+     plan's iso spacing), against 1 (only when one of the two is not that of 1);
   3. the two real pairs of the task text with their printout and overlay PNGs.
 """
 
@@ -61,7 +65,7 @@ import sys
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -86,6 +90,8 @@ STAGE2_FOLD = 0
 STAGE2_CHK = "checkpoint_final.pth"
 CNISP_CHK = "latest"                 # run_corrector_predict.sh CNISP_CHK; CNISP has no checkpoint_final
 STEP_KEYS = {"target_eff_res_increment_mm": 0.5, "max_num_steps_per_case": 30}   # private test yaml: which steps run
+ISO_TOL = 1e-5                       # mm: two iso spacings are one (the plan's and the launcher's are 0.023 mm apart)
+EDGE_TOL = 1e-3                      # layers: a layer centre "on" a slice centre (NIfTI keeps an affine as float32)
 PNG_HALF_MM, PNG_PIXEL_MM = 32.0, 0.25
 COLOURS = {1: (0.2, 0.6, 1.0), 2: (1.0, 0.3, 0.3), 3: (0.3, 0.9, 0.3), 4: (1.0, 0.8, 0.2)}
 
@@ -206,14 +212,75 @@ def unit_decision(u: Dict, chk_sha: Dict[str, str], commit: str, resume: bool, f
 
 
 # ── resolution: everything that can fail before the GPU is used ──────
-def resolve(args) -> Dict:
+def iso_spacings(plan: Sequence[float], launcher: float, stored: Dict[str, Sequence[float]],
+                 models: Dict[str, Sequence[float]]) -> Dict[str, float]:
+    """The two iso spacings of a run (decision of 2026-12-30).
+
+    ``iso``: the plan's, for every real pair. ``main``: the one the stored test
+    inputs of the main evaluation were built with, for part 1 of --check alone.
+    Stops when the plan's spacing is not one number, when a stage-2 model
+    predicts with another one (nnU-Net would resample the input again), and
+    when the stored inputs have neither the spacing the launcher resolves nor
+    the plan's (how the main evaluation was built is then not known)."""
+    plan = [float(x) for x in plan]
+    if max(plan) - min(plan) > ISO_TOL:
+        raise ss.Stop(f"the plan's spacing {plan} is not isotropic: 'the plan's iso spacing' is not one number")
+    iso = plan[0]
+    other = {k: [float(x) for x in v] for k, v in models.items() if any(abs(float(x) - iso) > ISO_TOL for x in v)}
+    if other:
+        raise ss.Stop(f"the plan of resolve_target_spacing has {iso:.7f} mm, the plan a stage-2 model predicts with "
+                      f"has another spacing: {other}")
+    sizes = [float(x) for v in stored.values() for x in v]
+    main = next((float(c) for c in (launcher, iso) if sizes and all(abs(x - float(c)) <= ISO_TOL for x in sizes)), None)
+    if main is None:
+        raise ss.Stop(f"the stored test inputs of the main evaluation have voxel sizes {dict(stored)}: not all the "
+                      f"spacing run_corrector_predict.sh resolves now ({float(launcher):.7f}) and not all the plan's "
+                      f"({iso:.7f}). Part 1 of --check is compared with these files, so their spacing must be settled "
+                      f"first")
+    return {"iso": iso, "main": main}
+
+
+def read_iso_spacings(cfg: Dict, env_b: Dict, env_c: Dict, d1_dir: Path) -> Dict[str, float]:
+    """``iso_spacings`` of the files of this machine, printed."""
     import nibabel as nib
+    from lib.resample import read_plan_target_spacing, resolve_target_spacing
+    plan = [float(x) for x in resolve_target_spacing(cfg)]
+    iso_txt = os.environ.get("ISO_MM") or env_c.get("PREDICT_ISO_MM") or ""
+    launcher = float(iso_txt) if iso_txt else plan[0]
+    models = OrderedDict()
+    for name, d in (("C-CRC", rg.model_dir(env_c)), ("U-CRC", rg.model_dir(env_b)), ("D1", Path(d1_dir))):
+        if not (d / "plans.json").is_file():
+            raise ss.Stop(f"missing: {d / 'plans.json'} (the plan {name} predicts with)")
+        try:
+            models[name] = read_plan_target_spacing(d / "plans.json", env_b["CONFIGURATION"])
+        except KeyError as e:
+            raise ss.Stop(f"{e.args[0]}: the spacing {name} predicts with cannot be read")
+    cid = ss.case_id(SIM_CASE, SIM_STEP)
+    stored = OrderedDict()
+    for name, env in (("B", env_b), ("C", env_c)):
+        sp = rg.stored_input_dir(env) / "imagesTs" / f"{cid}_0000.nii.gz"
+        if not sp.is_file():
+            raise ss.Stop(f"no stored test input {sp}: the iso spacing the main evaluation used cannot be read")
+        stored[name] = [round(float(v), 7) for v in np.linalg.norm(nib.load(str(sp)).affine[:3, :3], axis=0)]
+    two = iso_spacings(plan, launcher, stored, models)
+    say(f"iso spacing of the real pairs: {two['iso']:.7f} mm, the plan's (resolve_target_spacing; decision of "
+        f"2026-12-30); the plans the stage-2 models predict with: " + ", ".join(f"{k} {v}" for k, v in models.items()))
+    say(f"iso spacing of the main evaluation: the stored test inputs of {SIM_CASE} step {SIM_STEP} have "
+        + ", ".join(f"{k} {v}" for k, v in stored.items()) + f"; run_corrector_predict.sh resolves {launcher:.7f} "
+        f"now (ISO_MM, else predict.iso_mm of corrector.yaml, else the plan). Part 1 of --check runs with "
+        f"{two['main']:.7f} mm")
+    if abs(two["main"] - two["iso"]) > ISO_TOL:
+        say(f"NOTE: the real pairs run with another iso spacing ({two['iso']:.7f}) than the main evaluation "
+            f"({two['main']:.7f}); part 2 of --check shows what that changes on the simulated series")
+    return two
+
+
+def resolve(args) -> Dict:
     import yaml
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from lib.config import load_corrector_config
     from lib import prelabel as pre
-    from lib.resample import resolve_target_spacing
     commit = ss.git_head()
     if not commit:
         raise ss.Stop(f"{REPO_ROOT} is not a git checkout: the records need the code commit")
@@ -258,31 +325,17 @@ def resolve(args) -> Dict:
                     ("d1", d1_dir / f"fold_{STAGE2_FOLD}" / ss.S_CHK)):
         chk[name] = file_fact(p)
         say(f"    {name:<7} {chk[name]['path']}  {chk[name]['mtime']}  {chk[name]['sha256'][:16]}..")
-    # the iso spacing: the launcher's resolution, and what the stored inputs of the main evaluation have
-    iso_txt = os.environ.get("ISO_MM") or env_c.get("PREDICT_ISO_MM") or ""
-    plan_iso = float(resolve_target_spacing(cfg)[0])
-    iso = float(iso_txt) if iso_txt else plan_iso
-    stored = sorted((rg.stored_input_dir(env_c) / "imagesTs").glob("*_0000.nii.gz"))
-    if not stored:
-        raise ss.Stop(f"no stored test input of control C under {rg.stored_input_dir(env_c)}: the iso spacing the "
-                      f"main evaluation used cannot be read")
-    stored_iso = sorted({round(float(v), 7) for p in (stored[0], stored[-1])
-                         for v in np.linalg.norm(nib.load(str(p)).affine[:3, :3], axis=0)})
-    say(f"iso spacing: run_corrector_predict.sh resolves {iso:.7f} mm (ISO_MM, else predict.iso_mm of corrector.yaml, "
-        f"else the plan); the 835 plan has {plan_iso:.7f}; the stored test inputs of C have {stored_iso}")
-    if any(abs(v - iso) > 1e-6 for v in stored_iso):
-        raise ss.Stop(f"the stored test inputs of the main evaluation have voxel sizes {stored_iso}, the launcher "
-                      f"resolves {iso:.7f} now: which iso spacing the main evaluation used must be settled first")
-    if abs(plan_iso - iso) > 1e-6:
-        say(f"NOTE: the main evaluation's iso spacing ({iso:.7f}) is not the plan's ({plan_iso:.7f}); "
-            f"E1b uses the main evaluation's")
+    # the iso spacing (decision of 2026-12-30): the plan's for the real pairs; the one of the stored test inputs of
+    # the main evaluation only for part 1 of --check, which is compared with those files
+    two = read_iso_spacings(cfg, env_b, env_c, d1_dir)
+    iso, main_iso = two["iso"], two["main"]
     sub_env = dict(os.environ)
     sub_env["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     sub_env["nnUNet_compile"] = "f"
     sub_env.pop("CNISP_BUGGY_NATIVE_MAPPING", None)
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     os.environ["nnUNet_compile"] = "f"
-    return {"env_b": env_b, "env_c": env_c, "cfg": cfg, "ncfg": ncfg, "pre": pre, "iso": iso, "plan_iso": plan_iso,
+    return {"env_b": env_b, "env_c": env_c, "cfg": cfg, "ncfg": ncfg, "pre": pre, "iso": iso, "main_iso": main_iso,
             "checkpoints": chk, "chk_sha": {k: v["sha256"] for k, v in chk.items()}, "commit": commit,
             "labels": e1b.labels(), "sub_env": sub_env, "cnisp_model": model, "cnisp_paths": cn_paths,
             "cnisp_paths_yaml": paths_yaml, "cnisp_train_yaml": CNISP_DIR / "configs" / env_c["CNISP_TRAIN_YAML"],
@@ -504,7 +557,7 @@ def phase_cnisp(R: Dict, units: Sequence[Dict], work: Path) -> None:
         env["PYTHONPATH"] = f"{CNISP_DIR}:{REPO_ROOT}:" + env.get("PYTHONPATH", "")
         log = work / "logs" / f"cnisp_{name}.log"
         dt = sh(cnisp_command(root / "paths.yaml", R["cnisp_train_yaml"], test_yaml, R["cnisp_model"], run_tag,
-                              R["experiment"], casefile, iso_dir, R["iso"]), env, log, f"CNISP ({name})")
+                              R["experiment"], casefile, iso_dir, us[0]["iso"]), env, log, f"CNISP ({name})")
         add_time(R, f"CNISP 03_infer ({name}, {len(us)} series, {len(cases)} eyes)", dt)
         text = open(log, errors="replace").read()
         loaded = [ln.split("Loading checkpoint:", 1)[1].strip() for ln in text.splitlines() if "Loading checkpoint:" in ln]
@@ -546,7 +599,7 @@ def phase_stage2_inputs(R: Dict, units: Sequence[Dict], work: Path) -> None:
         t0 = time.time()
         uid = u["uid"]
         thick = nib.load(str(u["thick"]))
-        ref_grid = bt.build_reference_grid(thick, [R["iso"]] * 3)
+        ref_grid = bt.build_reference_grid(thick, [u["iso"]] * 3)
         bt._ch.assemble_inference_case(
             case_id=uid, ct_path=Path(u["thick"]), target_spacing=None, n_channels=1, structures=bt.STRUCTS,
             images_dir=images, experiment=R["experiment"], ref_grid=ref_grid,
@@ -611,12 +664,12 @@ def finalize(R: Dict, units: Sequence[Dict]) -> None:
                    "inputs": {"thick_series": str(u["thick"]), "thin_series": str(u.get("thin") or ""),
                               "stage1_thick_grid": str(u["files"]["stage1_thick_grid"]),
                               "stage1_fine_grid": str(u["files"]["nnunet"])},
-                   "labels": dict(R["labels"]), "iso_mm": R["iso"],
+                   "labels": dict(R["labels"]), "iso_mm": u["iso"],
                    "fine_grid": {"k": g["k"], "forced_k": u.get("forced_k"), "thick_slice_mm": g["thick_mm"],
                                  "virtual_slice_mm": g["fine_mm"], "shape": list(g["shape"]),
                                  "rule": f"k = the integer nearest to slice spacing / {e1b.FINE_TARGET_MM} mm, a half "
                                          f"rounds up; (N - 1) k + 1 slices; first and last centre on the thick series'"},
-                   "expected_prior_offset_mm": e1b.expected_prior_offset(g["fine_mm"], R["iso"]),
+                   "expected_prior_offset_mm": e1b.expected_prior_offset(g["fine_mm"], u["iso"]),
                    "stage2_grid": u["ends"], "cnisp": {"checkpoint": CNISP_CHK, "test_yaml": u.get("cnisp_yaml"),
                                                        "eyes": u.get("cnisp_eyes"), "seed": None},
                    "nnUNet_compile": "f"}
@@ -624,12 +677,15 @@ def finalize(R: Dict, units: Sequence[Dict]) -> None:
                 json.dump(rec, f, indent=1)
 
 
-def run_pass(R: Dict, units: List[Dict], work: Path) -> None:
+def run_pass(R: Dict, units: List[Dict], work: Path, iso: Optional[float] = None) -> None:
+    """``iso``: the iso spacing of every series of this pass (one 03_infer call
+    emits one); the real pairs' unless given."""
     work.mkdir(parents=True)
     R["work"] = work
     for u in units:
         u["files"] = unit_files(u["root"], u["uid"], bool(u.get("thin")))
         u["tmp"], u["times"] = {}, OrderedDict()
+        u["iso"] = float(R["iso"] if iso is None else iso)
     phase_reference(R, units, work)
     phase_stage1(R, units, work)
     phase_cnisp(R, units, work)
@@ -799,13 +855,51 @@ def fmt_dice(d: Dict[str, float]) -> str:
     return "  ".join(f"{s} {v:.4f}" for s, v in d.items())
 
 
-def common_layers(n_layers: int, beyond_last_mm: float, fine_mm: float, iso_mm: float) -> int:
-    """How many leading layers of a stage-2 grid have their centre inside the
-    fine grid (closer than half a fine slice to its last slice centre): there the
-    prior built from the fine grid and the one built from the dense grid of the
-    main evaluation take the same voxels."""
-    last = (n_layers - 1) * iso_mm - beyond_last_mm          # the last fine centre, from the first grid centre
-    return max(0, min(int(n_layers), int(math.ceil((last + fine_mm / 2.0 - 1e-6) / iso_mm))))
+def common_layers(n_layers: int, beyond_last_mm: float, iso_mm: float) -> Tuple[int, Optional[int]]:
+    """Where the prior built from the fine grid can equal the one the main
+    evaluation built from the dense grid, which goes on after the last slice of
+    the series. -> (n, edge): the first ``n`` layers of the stage-2 grid have
+    their centre before the last slice centre of the series; ``edge`` is the
+    layer whose centre lies on it (None: there is none).
+
+    build_corrector_testset.py places a prior with lib/resample.py::
+    resample_to_grid (order 0), and scipy gives the fill value to every position
+    beyond the last voxel centre of its source, however little: after the last
+    slice centre the prior of a real series is empty, and on it rounding
+    decides."""
+    x = ((n_layers - 1) * iso_mm - beyond_last_mm) / iso_mm  # the last slice centre, in layers from the first centre
+    on = abs(x - round(x)) <= EDGE_TOL and 0 <= int(round(x)) < int(n_layers)
+    return max(0, min(int(n_layers), int(math.ceil(x - EDGE_TOL)))), (int(round(x)) if on else None)
+
+
+def where_differ(a, b, ends: Dict, iso_mm: float) -> Dict:
+    """The voxels in which two arrays on one stage-2 grid differ, by where they
+    are. ``inside``: before the last slice centre of the series and not an
+    outermost voxel of any axis. ``faces``: the outermost voxels (the first
+    layer, the first and last voxel of both in-plane axes) and the layer on the
+    last slice centre: a position on the first or last voxel centre of its
+    source, where rounding decides whether resample_to_grid takes a voxel or
+    the fill value. ``after``: after the last slice centre."""
+    ax = int(ends["grid_axis"])
+    d = np.asarray(a) != np.asarray(b)
+    keep, edge = common_layers(d.shape[ax], ends["beyond_last_mm"], iso_mm)
+    sl = [slice(1, -1)] * 3
+    sl[ax] = slice(1, keep)
+    inside = int(d[tuple(sl)].sum())
+    sl = [slice(None)] * 3
+    sl[ax] = slice(keep + (edge is not None), None)
+    after = int(d[tuple(sl)].sum())
+    return {"inside": inside, "faces": int(d.sum()) - inside - after, "after": after, "layers": int(d.shape[ax]),
+            "before_last": keep, "edge": edge}
+
+
+def fmt_where(w: Dict) -> str:
+    return (f"{w['inside']} voxels differ inside (before the last slice centre of the series, the first {w['before_last']} "
+            f"of {w['layers']} layers, without the outermost voxel of every axis); {w['faces']} on the faces left out "
+            f"(the outermost voxels" + ("" if w["edge"] is None else " and the layer on the last slice centre")
+            + f": on the first or last voxel centre of its source rounding decides whether the order-0 placement of "
+              f"the builder takes a voxel); {w['after']} after the last slice centre (there a real series has no "
+              f"slice, the dense grid of the simulated one goes on)")
 
 
 def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) -> List[str]:
@@ -815,7 +909,8 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
     cid = ss.case_id(SIM_CASE, SIM_STEP)
     fails: List[str] = []
     say("=" * 100)
-    say(f"1. EQUIVALENCE on a simulated series: {SIM_CASE}, step {SIM_STEP}, k forced to {SIM_K}")
+    say(f"1. EQUIVALENCE on a simulated series: {SIM_CASE}, step {SIM_STEP}, k forced to {SIM_K}, iso spacing "
+        f"{R['main_iso']:.7f} mm (that of the stored test inputs of the main evaluation)")
     if sim.get("failed"):
         return [f"the simulated series failed: {sim['failed']}"]
     g = sim["grid"]
@@ -847,18 +942,11 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
     if same_grid:
         d = float(np.abs(mine.astype(np.float64) - st.astype(np.float64)).max())
         verdict("CT channel", d == 0.0, f"largest absolute difference {d:g}")
-        # c. B's prior, on the common extent: up to half a fine slice beyond the last slice centre of the series
+        # c. B's prior, on the common extent: before the last slice centre of the series
         pm, _ = load(sim["s2"]["prior_b"])
         ps, _ = load(sb / "prevsegTs" / f"{cid}.nii.gz")
-        ends = sim["ends"]
-        n_ax = mine.shape[ends["grid_axis"]]
-        keep = common_layers(n_ax, ends["beyond_last_mm"], g["fine_mm"], R["iso"])
-        sl = [slice(None)] * 3
-        sl[ends["grid_axis"]] = slice(0, keep)
-        inside = int((pm[tuple(sl)] != ps[tuple(sl)]).sum())
-        total = int((pm != ps).sum())
-        verdict("control B's prior", inside == 0, f"{inside} voxels differ on the common extent (the first {keep} of "
-                                                  f"{n_ax} layers), {total - inside} beyond it")
+        w = where_differ(pm, ps, sim["ends"], sim["iso"])
+        verdict("control B's prior", w["inside"] == 0, fmt_where(w))
     # d, e. U-CRC and D1 against the files of the main evaluation
     for m, env, ctrl in (("u_crc", R["env_b"], "B"), ("d1", None, None)):
         if m == "d1":
@@ -874,11 +962,13 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
             continue
         a, aa = load(sim["files"][m])
         b, ba = load(main_p)
-        bit = a.shape == b.shape and np.allclose(aa, ba, atol=1e-5) and bool(np.array_equal(a, b))
+        one_grid = a.shape == b.shape and np.allclose(aa, ba, atol=1e-5)
+        bit = one_grid and bool(np.array_equal(a, b))
         dice = dice_files(sim["files"][m], main_p)
         ok = bit or all(v >= e1b.DICE_EQUAL for v in dice.values() if v == v)
         verdict(e1b.METHODS[m], ok and same_w is not False,
                 f"{main_p}: {'bit-identical' if bit else 'not bit-identical; Dice ' + fmt_dice(dice)}"
+                + (f"; {fmt_where(where_differ(a, b, sim['ends'], sim['iso']))}" if one_grid and not bit else "")
                 + ("" if m == "d1" else f"; {STAGE2_CHK} and {rg.EVAL_CHK} hold "
                    + {True: "the same weights", False: "DIFFERENT weights", None: "(one is missing)"}[same_w]))
     # f. CNISP and C-CRC: report only
@@ -910,12 +1000,20 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
         f"{po['a_b']:+.3f} mm (expected (fine - iso) / 2 = {po['expected']:+.3f} mm)")
     say("=" * 100)
     rule_k = e1b.fine_k(g["thick_mm"])
-    say(f"2. THE SAME CASE with k from the rule: slice spacing {g['thick_mm']:.4f} mm gives k = {rule_k}")
+    say(f"2. THE SAME CASE with the settings of the real pairs: k from the rule (slice spacing {g['thick_mm']:.4f} mm "
+        f"gives k = {rule_k}), iso spacing {R['iso']:.7f} mm (the plan's)")
     if rule is None:
-        say(f"   the rule gives the forced k ({SIM_K}): the outputs of 1 are those of 2, nothing more is run")
+        say(f"   the rule gives the forced k ({SIM_K}) and the plan's iso spacing is that of 1: the outputs of 1 are "
+            f"those of 2, nothing more is run")
     elif rule.get("failed"):
         fails.append(f"the simulated series with the rule's k failed: {rule['failed']}")
     else:
+        say("   CNISP is fitted again for 2 (it has no seed): for CNISP and C-CRC read the Dice against the yardstick "
+            "of 1")
+        if abs(rule["iso"] - sim["iso"]) > ISO_TOL:
+            say(f"   the stage-2 masks of 2 are on a {rule['iso']:.7f} mm grid, those of 1 on a {sim['iso']:.7f} mm one: "
+                f"the Dice maps 2 onto the grid of 1 (nearest voxel, the code of the main evaluation), which by "
+                f"itself moves voxels at the borders")
         body = []
         for m in e1b.METHODS:
             a = e1b.globe_centroids(*load(sim["files"][m]), lab["Globe"])
@@ -923,6 +1021,23 @@ def check_sim(R: Dict, sim: Dict, run2: Dict, rule: Optional[Dict], work: Path) 
             body.append([e1b.METHODS[m], fmt_dice(dice_files(rule["files"][m], sim["files"][m])),
                          ", ".join(f"{x['distance_mm']:.3f}" for x in e1b.match_globes(a, b))])
         print(rp.table(["method", "Dice against the output of 1", "globe centroid distance (mm)"], body))
+        # report only: 1 and 2 each against the ground truth of this case and step, by the metric code of the main table
+        gt = {(q["case"], q["step"]): q
+              for q in rg.arm_pairs(ss.load_json(ss.PAPER_MASK_INDEX), rg.arm_of("B"))}.get((SIM_CASE, SIM_STEP))
+        if gt is None or not Path(gt["gt_path"]).is_file():
+            say("   the paper's index names no ground-truth file on disk for this case and step: 1 and 2 are not "
+                "compared against it")
+        else:
+            e = gt["entry"]
+            say(f"   1 and 2 against the ground truth of the main evaluation ({gt['gt_path']}, scheme {e['gt_scheme']}, "
+                f"offset {e['offset_gt']}): Dice per structure, their mean, and 2 - 1 of the mean")
+            body = []
+            for m in e1b.METHODS:
+                da, db = (dice_files(u["files"][m], gt["gt_path"], e["gt_scheme"], int(e["offset_gt"])) for u in (sim, rule))
+                ma, mb = (float(np.mean(list(d.values()))) for d in (da, db))
+                body.append([e1b.METHODS[m], fmt_dice(da), fmt_dice(db), f"{ma:.4f}", f"{mb:.4f}", f"{mb - ma:+.4f}"])
+            print(rp.table(["method", f"1 (iso {sim['iso']:.7f}, k {sim['grid']['k']})",
+                            f"2 (iso {rule['iso']:.7f}, k {rule['grid']['k']})", "mean 1", "mean 2", "2 - 1"], body))
     return fails
 
 
@@ -941,7 +1056,7 @@ def report_pair(R: Dict, u: Dict, out_dir: Path, png_dir: Path) -> List[str]:
         f"frame (this one), control C's prior is remapped by name by build_corrector_testset.py::_nn_prelabel")
     say(f"   fine grid: slice spacing {g['thick_mm']:.4f} mm, k {g['k']}, virtual spacing {g['fine_mm']:.4f} mm, shape "
         f"{g['shape']}; CNISP eyes {u.get('cnisp_eyes')}; test yaml {u.get('cnisp_yaml')}")
-    say(f"   stage-2 grid ({R['iso']:.7f} mm): first centre {np.round(ends['grid_first'], 3).tolist()} (thick series "
+    say(f"   stage-2 grid ({u['iso']:.7f} mm): first centre {np.round(ends['grid_first'], 3).tolist()} (thick series "
         f"{np.round(ends['thick_first'], 3).tolist()}, {ends['first_offset_mm']:+.4f} mm along the slice axis); last "
         f"centre {np.round(ends['grid_last'], 3).tolist()} (thick series {np.round(ends['thick_last'], 3).tolist()}); "
         f"{ends['beyond_last_mm']:+.3f} mm beyond the last slice centre")
@@ -997,8 +1112,8 @@ def run_check(args) -> int:
             "stage1_from": sim_uid}
     units = [sim, run2]
     rule = None
-    if e1b.fine_k(e1b.slice_axis_of(nib.load(str(sim_ct)).affine)[1]) != SIM_K:
-        rule = {"uid": sim_uid + "r", "thick": Path(sim_ct), "sim": True, "root": root / "sim_k_rule"}
+    if e1b.fine_k(e1b.slice_axis_of(nib.load(str(sim_ct)).affine)[1]) != SIM_K or abs(R["main_iso"] - R["iso"]) > ISO_TOL:
+        rule = {"uid": sim_uid + "r", "thick": Path(sim_ct), "sim": True, "root": root / "sim_pair_settings"}
         units.append(rule)
     real = []
     for pid, expect in chosen:
@@ -1011,7 +1126,11 @@ def run_check(args) -> int:
     work = root / "work" / time.strftime("%Y%m%d_%H%M%S")
     write_provenance(R, root / "provenance.json", args, [u["uid"] for u in units], args.force)
     say(f"check run: {[u['uid'] for u in units]}; work folder {work}")
-    run_pass(R, units, work)
+    if abs(R["main_iso"] - R["iso"]) > ISO_TOL:                 # one 03_infer call emits one iso spacing: two passes
+        run_pass(R, units[:2], work / "part1", R["main_iso"])   # the two fits of the simulated series, as the main evaluation
+        run_pass(R, units[2:], work / "parts2_3")               # the settings of the real pairs
+    else:
+        run_pass(R, units, work)
     fails = check_sim(R, sim, run2, rule, work)
     for u in real:
         fails += report_pair(R, u, out_dir, root / "png")
@@ -1028,7 +1147,9 @@ def run_check(args) -> int:
 
 
 def write_provenance(R: Dict, path: Path, args, uids: Sequence[str], overwrite: bool) -> None:
-    rec = {"code_commit": R["commit"], "checkpoints": R["checkpoints"], "iso_mm": R["iso"], "plan_iso_mm": R["plan_iso"],
+    rec = {"code_commit": R["commit"], "checkpoints": R["checkpoints"], "iso_mm": R["iso"],
+           "iso_rule": "the plan's spacing (lib/resample.py::resolve_target_spacing; decision of 2026-12-30)",
+           "main_evaluation_iso_mm": R["main_iso"],
            "stage1": STAGE1, "stage2": {"fold": STAGE2_FOLD, "checkpoint": STAGE2_CHK}, "cnisp_checkpoint": CNISP_CHK,
            "cnisp_model": R["cnisp_model"], "nnUNet_compile": "f", "labels": dict(R["labels"]),
            "fine_grid_target_mm": e1b.FINE_TARGET_MM, "gpu": str(args.gpu), "argv": sys.argv[1:],
@@ -1215,13 +1336,48 @@ def self_test() -> int:
     assert sample(np.ones((4, 4, 4)), np.eye(4), plane_points([50.0, 50.0, 50.0], 2, 2.0, 1.0), fill=-7.0).max() == -7.0
     print("  ok    overlay planes: world-aligned, a mask stored top-down lands on the same pixels, a point outside "
           "an image shows the fill value")
-    assert common_layers(300, 4.5, 0.5, 0.5) == 291          # centres 0 .. 145 mm are inside, 145.5 mm is not
-    assert common_layers(300, 4.5, 4.5 / 9, 0.5) == 291 and common_layers(10, 0.0, 0.5, 0.5) == 10
+    assert common_layers(300, 4.5, 0.5) == (290, 290)        # centres 0 .. 144.5 mm are before the last one, 145 is on it
+    assert common_layers(10, 0.0, 0.5) == (9, 9) and common_layers(10, 0.5 - 1e-9, 0.5) == (8, 8)
+    assert common_layers(81, 4.0 + 1.3e-6, 0.5) == (72, 72)  # an affine kept as float32: 1.3e-6 mm off is still "on"
+    assert common_layers(85, 84 * 0.4765625 - 36.0, 0.4765625) == (76, None)   # 35.74 mm is before the centre (36), 36.22 after
+    x, y = np.zeros((6, 6, 10), np.uint8), np.zeros((6, 6, 10), np.uint8)
+    for ijk in ((2, 2, 3), (3, 4, 5),                         # inside
+                (0, 2, 3), (5, 2, 3), (2, 0, 4), (2, 5, 4), (2, 2, 0), (2, 2, 6),    # four in-plane faces, first layer, edge layer
+                (2, 2, 7), (0, 0, 9)):                        # after the last slice centre
+        y[ijk] = 1
+    w = where_differ(x, y, {"grid_axis": 2, "beyond_last_mm": 1.5}, 0.5)     # 10 layers: the last slice centre is on layer 6
+    assert (w["inside"], w["faces"], w["after"], w["before_last"], w["edge"]) == (2, 6, 2, 6, 6), w
+    w = where_differ(x, y, {"grid_axis": 2, "beyond_last_mm": 1.25}, 0.5)    # ... between layers 6 and 7: no edge layer
+    assert (w["inside"], w["faces"], w["after"], w["before_last"], w["edge"]) == (3, 5, 2, 7, None), w
+    assert "and the layer on the last slice centre" not in fmt_where(w)
     assert cnisp_group(True, 9, [1, 3, 5, 7, 9, 11], 2) == "main_yaml"
     assert cnisp_group(True, 10, [1, 3, 5, 7, 9, 11], 2) == cnisp_group(False, 9, [1, 3, 5, 7, 9, 11], 2) \
         == "private_yaml_axis2"
-    print("  ok    the layers of a stage-2 grid inside the fine grid; the main CNISP test yaml only for the "
-          "simulated series when its step is in the main step list")
+    print("  ok    the layers of a stage-2 grid before the last slice centre of the series and the layer on it "
+          "(0.5 mm and the plan's 0.4765625 mm, an affine kept as float32); differing voxels counted inside, on the "
+          "faces and after the last slice centre; the main CNISP test yaml only for the simulated series when its step "
+          "is in the main step list")
+
+    P, L = [0.4765625] * 3, 0.5
+    plans = {"C-CRC": P, "U-CRC": P, "D1": P}
+    assert iso_spacings(P, L, {"B": [0.5] * 3, "C": [0.5] * 3}, plans) == {"iso": 0.4765625, "main": 0.5}
+    assert iso_spacings(P, L, {"B": P, "C": P}, plans) == {"iso": 0.4765625, "main": 0.4765625}
+    assert iso_spacings(P, L, {"B": [0.5, 0.4999999, 0.5000001], "C": [0.5] * 3}, plans)["main"] == 0.5
+    assert iso_spacings(P, 0.4765625, {"B": P, "C": P}, plans)["main"] == 0.4765625
+    for bad in ((P, L, {"B": [0.5] * 3, "C": P}, plans),                    # B and C were built with two spacings
+                (P, L, {"B": [0.45] * 3, "C": [0.45] * 3}, plans),          # neither the launcher's nor the plan's
+                (P, L, {"B": [0.5, 0.5, 4.5], "C": [0.5] * 3}, plans),      # not an iso grid
+                ([1.25, 0.482421875, 0.482421875], L, {"B": [0.5] * 3, "C": [0.5] * 3}, plans),
+                (P, L, {"B": [0.5] * 3, "C": [0.5] * 3}, dict(plans, D1=[0.5] * 3))):
+        try:
+            iso_spacings(*bad)
+            raise AssertionError(f"accepted {bad}")
+        except SystemExit:
+            pass
+    print("  ok    the iso spacing: the plan's for the real pairs whatever the launcher resolves; part 1 of --check "
+          "takes the spacing of the stored test inputs (the launcher's 0.5 or the plan's); stop when the plan is not "
+          "isotropic, when a stage-2 model predicts with another spacing, when the stored inputs of B and C differ or "
+          "have neither spacing")
 
     # a pass without models: fabricated masks through the records, the resume rule, the checks and the PNG
     import tempfile
@@ -1248,7 +1404,7 @@ def self_test() -> int:
         thin_aff = thick_aff.copy()
         thin_aff[2, 2] = 0.5
         u = {"uid": "TT0000", "pair_id": "TT0000", "thick": thick, "thin": thick, "root": tmp / "e1b", "grid": g,
-             "tmp": {}, "times": OrderedDict(), "cnisp_yaml": "private_yaml_axis2", "cnisp_eyes": None}
+             "tmp": {}, "times": OrderedDict(), "cnisp_yaml": "private_yaml_axis2", "cnisp_eyes": None, "iso": 0.5}
         u["files"] = unit_files(u["root"], u["uid"], True)
         u["ends"] = e1b.grid_ends(thick_shape, thick_aff, (121, 121, 90), thin_aff)
         assert unit_decision(dict(u), {}, "abc", False, False) == "run"            # nothing exists yet
@@ -1263,10 +1419,10 @@ def self_test() -> int:
             u["tmp"][key] = dst
         chk = OrderedDict((k, {"path": f"/m/{k}", "mtime": "t", "sha256": k * 4}) for k in ("stage1", "cnisp", "c_crc", "u_crc", "d1"))
         R = {"labels": lab, "commit": "abc", "checkpoints": chk, "chk_sha": {k: v["sha256"] for k, v in chk.items()},
-             "iso": 0.5, "work": tmp / "work"}
+             "iso": 0.4765625, "work": tmp / "work"}
         finalize(R, [u])
         rec = ss.load_json(record_of(u["files"]["cnisp"]))
-        assert rec["fine_grid"]["k"] == 10 and rec["fine_grid"]["virtual_slice_mm"] == 0.5 \
+        assert rec["fine_grid"]["k"] == 10 and rec["fine_grid"]["virtual_slice_mm"] == 0.5 and rec["iso_mm"] == 0.5 \
             and rec["expected_prior_offset_mm"] == 0.0 and rec["code_commit"] == "abc" \
             and rec["checkpoints"]["cnisp"]["sha256"] == "cnispcnispcnispcnisp" and rec["inputs"]["thick_series"] == str(thick)
         assert all(p.is_file() and record_of(p).is_file() for p in u["files"].values())
@@ -1296,8 +1452,8 @@ def self_test() -> int:
         assert unit_decision(dict(u), R["chk_sha"], "abc", True, True) == "skip"
         assert unit_decision(dict(u), R["chk_sha"], "other", True, True) == "run" \
             and not any(p.is_file() or record_of(p).is_file() for p in u["files"].values())
-    print("  ok    a pass without models (fabricated masks): the records carry k, the virtual spacing, the expected "
-          "offset, the commit and every checkpoint; --resume skips it, another commit or checkpoint stops, no flag "
+    print("  ok    a pass without models (fabricated masks): the records carry k, the virtual spacing, the iso "
+          "spacing of their own series, the expected offset, the commit and every checkpoint; --resume skips it, another commit or checkpoint stops, no flag "
           "stops, --force removes the outputs first; a mask planted 2.25 mm off fails the centroid rule, the others "
           "pass; volumes of two 6 mm balls; two overlay PNGs written")
     print("E1B RUN SELF-TEST PASSED")
